@@ -3,6 +3,9 @@ import json
 import os
 import pathlib
 import secrets
+import re
+import ssl
+import tempfile
 import subprocess
 import time
 import urllib.request
@@ -15,7 +18,56 @@ for variable in ("POSTGRES_PASSWORD", "UMAMI_DB_PASSWORD", "UMAMI_APP_SECRET", "
     env[variable] = secrets.token_hex(32)
 
 compose = ["docker", "compose", "-p", "umami-browser-ci", "-f", str(root / "demo/docker-compose.yml")]
-website_id = "798edb2f-b009-497b-bf5b-f3d7c6c8dc05"
+temp = tempfile.TemporaryDirectory()
+scratch = pathlib.Path(temp.name)
+cert, private_key = scratch / "cert.pem", scratch / "key.pem"
+subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes", "-days", "1",
+                "-subj", "/CN=umami-tls", "-addext", "subjectAltName=DNS:umami-tls,IP:127.0.0.1",
+                "-keyout", str(private_key), "-out", str(cert)], check=True,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+tls_context = ssl.create_default_context(cafile=str(cert))
+
+# Use the same pinned Traefik image for a TLS endpoint for the disposable Umami.
+# Public tracking requests must not carry the administrative Authorization header.
+tls_config = scratch / "tls.json"
+tls_config.write_text(json.dumps({
+    "http": {
+        "routers": {
+            "umami": {"rule": "PathPrefix(`/`)", "entryPoints": ["secure"], "service": "umami", "tls": {}},
+            "reject-auth-tracking": {
+                "rule": "HeaderRegexp(`Authorization`, `.+`) && (Path(`/script.js`) || Path(`/api/send`))",
+                "priority": 100, "entryPoints": ["secure"], "service": "noop@internal", "tls": {}
+            }
+        },
+        "services": {"umami": {"loadBalancer": {"servers": [{"url": "http://umami:3000"}]}}}
+    },
+    "tls": {"certificates": [{"certFile": "/cert.pem", "keyFile": "/key.pem"}]}
+}))
+demo = (root / "demo/docker-compose.yml").read_text()
+image = re.search(r"image: (traefik:\S+)", demo).group(1)
+config = scratch / "config.yml"
+original = (root / "demo/config.yml").read_text()
+config.write_text(original.replace(
+    'umamiHost: http://umami:3000\n          allowInsecureHTTP: true # local demo network only\n          websiteId: "798edb2f-b009-497b-bf5b-f3d7c6c8dc05"',
+    "umamiHost: https://umami-tls:8443\n          websiteDomain: localhost\n          websiteName: Browser CI\n"
+    "          umamiApiKeyFile: /run/secrets/umami-api-key\n          createNewWebsites: true"
+))
+assert config.read_text() != original
+key_file = scratch / "api-key"
+override = scratch / "compose.json"
+override.write_text(json.dumps({"services": {
+    "traefik": {
+        "volumes": [f"{config}:/config/config.yml:ro", f"{cert}:/run/secrets/umami-ca.pem:ro",
+                    f"{key_file}:/run/secrets/umami-api-key:ro"],
+        "environment": {"SSL_CERT_FILE": "/run/secrets/umami-ca.pem"}
+    },
+    "umami-tls": {
+        "image": image, "command": ["--entrypoints.secure.address=:8443", "--providers.file.filename=/tls.json", "--log.level=ERROR"],
+        "volumes": [f"{tls_config}:/tls.json:ro", f"{cert}:/cert.pem:ro", f"{private_key}:/key.pem:ro"],
+        "ports": ["127.0.0.1:18443:8443"], "networks": ["frontend"]
+    }
+}}))
+compose += ["-f", str(override)]
 
 
 def run(*args, **kwargs):
@@ -41,8 +93,26 @@ def wait_until(fn, timeout=120):
 
 
 def heartbeat():
-    with urllib.request.urlopen("http://127.0.0.1:3000/api/heartbeat", timeout=3) as response:
+    with urllib.request.urlopen("https://127.0.0.1:18443/api/heartbeat", context=tls_context, timeout=3) as response:
         return response.status == 200
+
+
+def api(path, body, token=None):
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request("https://127.0.0.1:18443" + path, json.dumps(body).encode(), headers)
+    with urllib.request.urlopen(req, context=tls_context, timeout=10) as response:
+        return json.load(response)
+
+
+def injected_website():
+    req = urllib.request.Request("http://localhost:8081/", headers={"Accept": "text/html"})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        html = response.read()
+        assert key.encode() not in html, "API key in served HTML"
+        match = re.search(rb"data-website-id=['\"]([a-f0-9-]+)['\"]", html)
+        return match.group(1).decode() if match else None
 
 
 def sent(response, name):
@@ -52,16 +122,30 @@ def sent(response, name):
 
 
 try:
-    run("up", "-d")
+    run("up", "-d", "postgres", "umami", "example", "umami-tls")
     wait_until(heartbeat)
-    # Seed only the disposable test database; no public share and no admin token.
-    sql(f"INSERT INTO website (website_id, name, domain) VALUES ('{website_id}', 'Browser CI', '127.0.0.1')")
+    # Create a genuine API key, in an isolated and short-lived Umami instance.
+    token = api("/api/auth/login", {"username": "admin", "password": "umami"})["token"]
+    key = api("/api/me/api-keys", {"name": "Browser CI"}, token)["key"]
+    key_file.touch(mode=0o600)
+    key_file.write_text(key + "\n")
+    run("up", "-d", "traefik")
+    try:
+        website_id = wait_until(injected_website)
+    except AssertionError:
+        run("logs", "--tail", "60", "traefik")
+        raise
+    assert sql("SELECT website_id FROM website WHERE domain='localhost'") == website_id
+    run("restart", "traefik")
+    assert wait_until(injected_website) == website_id
+    assert sql("SELECT website_id FROM website WHERE domain='localhost'") == website_id
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": 390, "height": 844},
                                 user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
         with page.expect_response(lambda response: sent(response, "page_view"), timeout=30000) as initial:
-            page.goto("http://127.0.0.1:8081/")
+            page.goto("http://localhost:8081/")
         assert initial.value.ok, initial.value.status
         with page.expect_response(lambda response: sent(response, "page_view")) as route:
             page.evaluate("history.pushState({}, '', '/dashboard/next?token=private-test-value')")
@@ -75,9 +159,9 @@ try:
         page.wait_for_timeout(500)
         # Rejected route and native rate limiter, with no custom attack tooling.
         page.wait_for_timeout(2200)
-        statuses = page.evaluate("""async () => {
+        statuses = page.evaluate("""async (websiteId) => {
           const body = JSON.stringify({type:'event',payload:{
-            website:'798edb2f-b009-497b-bf5b-f3d7c6c8dc05',name:'page_view',
+            website:websiteId,name:'page_view',
             url:'/auth/private',data:{viewport_width:800,viewport_height:600,navigation_type:'initial'}
           }});
           const send = async () => (await fetch('/umami/api/send', {
@@ -85,7 +169,7 @@ try:
           })).status;
           const first = await send();
           return [first, ...await Promise.all(Array.from({length:20}, send))];
-        }""")
+        }""", website_id)
         assert statuses[0] == 400, statuses
         assert 429 in statuses, statuses
         assert set(statuses) <= {400, 429}, statuses
@@ -105,7 +189,8 @@ try:
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='visible_ms' AND number_value>0")) >= 1
     assert int(sql("SELECT count(*) FROM website_event WHERE url_query LIKE '%private-test-value%'")) == 0
     assert sql("SELECT rolsuper FROM pg_roles WHERE rolname='umami'") == "f"
-    print("Real browser, Traefik, Umami and database analytics verified.")
+    print("Real Umami API-key provisioning, restart/reuse, browser and database analytics verified.")
 finally:
     # Do not log environment variables or database credentials.
     subprocess.run(compose + ["down", "-v", "--remove-orphans"], env=env, check=False)
+    temp.cleanup()
