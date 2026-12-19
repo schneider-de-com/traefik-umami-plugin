@@ -30,7 +30,7 @@ tls_context = ssl.create_default_context(cafile=str(cert))
 
 # Use the same pinned Traefik image for a TLS endpoint for the disposable Umami.
 # Public tracking requests must not carry the administrative Authorization header.
-tls_config = scratch / "tls.json"
+tls_config = scratch / "tls.yml"
 tls_config.write_text(json.dumps({
     "http": {
         "routers": {
@@ -42,7 +42,8 @@ tls_config.write_text(json.dumps({
         },
         "services": {"umami": {"loadBalancer": {"servers": [{"url": "http://umami:3000"}]}}}
     },
-    "tls": {"certificates": [{"certFile": "/cert.pem", "keyFile": "/key.pem"}]}
+    "tls": {"certificates": [{"certFile": "/cert.pem", "keyFile": "/key.pem"}],
+            "stores": {"default": {"defaultCertificate": {"certFile": "/cert.pem", "keyFile": "/key.pem"}}}}
 }))
 demo = (root / "demo/docker-compose.yml").read_text()
 image = re.search(r"image: (traefik:\S+)", demo).group(1)
@@ -63,8 +64,8 @@ override.write_text(json.dumps({"services": {
         "environment": {"SSL_CERT_FILE": "/run/secrets/umami-ca.pem"}
     },
     "umami-tls": {
-        "image": image, "command": ["--entrypoints.secure.address=:8443", "--providers.file.filename=/tls.json", "--log.level=ERROR"],
-        "volumes": [f"{tls_config}:/tls.json:ro", f"{cert}:/cert.pem:ro", f"{private_key}:/key.pem:ro"],
+        "image": image, "command": ["--entrypoints.secure.address=:8443", "--providers.file.filename=/tls.yml", "--log.level=ERROR"],
+        "volumes": [f"{tls_config}:/tls.yml:ro", f"{cert}:/cert.pem:ro", f"{private_key}:/key.pem:ro"],
         "ports": ["127.0.0.1:18443:8443"], "networks": ["frontend"]
     }
 }}))
@@ -124,7 +125,13 @@ def sent(response, name):
 
 try:
     run("up", "-d", "postgres", "umami", "example", "umami-tls")
-    wait_until(heartbeat)
+    try:
+        wait_until(heartbeat, 60)
+    except AssertionError:
+        # Surface the TLS/HTTP failure, not credentials or application dumps.
+        run("logs", "--tail", "30", "umami-tls")
+        heartbeat()
+        raise
     # Create a genuine API key, in an isolated and short-lived Umami instance.
     token = api("/api/auth/login", {"username": "admin", "password": "umami"})["token"]
     token = api("/api/me/password", {"currentPassword": "umami", "newPassword": secrets.token_hex(24)}, token)["token"]
