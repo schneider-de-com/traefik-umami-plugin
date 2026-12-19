@@ -186,14 +186,18 @@ func TestWebsiteProvisionFailures(t *testing.T) {
 		{"missing lookup-only", func(w http.ResponseWriter, r *http.Request) {
 			replyJSON(w, websitePage{Data: []umamiWebsite{}, Page: 1, PageSize: websitePageSize})
 		}},
-		{"malformed list", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"data":[],"page":1,"pageSize":100}`) }},
+		{"malformed list", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"data":[],"page":1,"pageSize":100}`)
+		}},
 		{"incomplete list", func(w http.ResponseWriter, r *http.Request) {
 			replyJSON(w, websitePage{Data: []umamiWebsite{}, Count: 1, Page: 1, PageSize: websitePageSize})
 		}},
 		{"duplicate domain", func(w http.ResponseWriter, r *http.Request) {
 			replyJSON(w, websitePage{Data: []umamiWebsite{{ID: testTeamId, Domain: "dashboard.example"}, {ID: testOwnerId, Domain: "dashboard.example"}}, Count: 2, Page: 1, PageSize: websitePageSize})
 		}},
-		{"too large", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, strings.Repeat("x", maxForwardResponse+1)) }},
+		{"too large", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, strings.Repeat("x", maxForwardResponse+1))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config, _ := testProvisionConfig(t, func(w http.ResponseWriter, r *http.Request) {

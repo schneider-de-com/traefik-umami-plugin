@@ -9,6 +9,7 @@ import tempfile
 import subprocess
 import time
 import urllib.request
+import uuid
 
 from playwright.sync_api import sync_playwright
 
@@ -126,6 +127,7 @@ try:
     wait_until(heartbeat)
     # Create a genuine API key, in an isolated and short-lived Umami instance.
     token = api("/api/auth/login", {"username": "admin", "password": "umami"})["token"]
+    token = api("/api/me/password", {"currentPassword": "umami", "newPassword": secrets.token_hex(24)}, token)["token"]
     key = api("/api/me/api-keys", {"name": "Browser CI"}, token)["key"]
     key_file.touch(mode=0o600)
     key_file.write_text(key + "\n")
@@ -189,7 +191,20 @@ try:
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='visible_ms' AND number_value>0")) >= 1
     assert int(sql("SELECT count(*) FROM website_event WHERE url_query LIKE '%private-test-value%'")) == 0
     assert sql("SELECT rolsuper FROM pg_roles WHERE rolname='umami'") == "f"
-    print("Real Umami API-key provisioning, restart/reuse, browser and database analytics verified.")
+    # The same domain can exist in a separate team without tracking the wrong site.
+    team_id = str(uuid.UUID(api("/api/teams", {"name": "Browser CI Team"}, token)[0]["id"]))
+    config.write_text(config.read_text().replace("websiteDomain: localhost", f"websiteDomain: localhost\n          umamiTeamId: {team_id}"))
+    run("restart", "traefik")
+    team_query = f"SELECT website_id FROM website WHERE domain='localhost' AND team_id='{team_id}'"
+    team_website = str(uuid.UUID(wait_until(lambda: sql(team_query))))
+    assert team_website != website_id
+    wait_until(lambda: injected_website() == team_website)
+    config.write_text(config.read_text().replace("createNewWebsites: true", "createNewWebsites: false"))
+    run("restart", "traefik")
+    wait_until(lambda: injected_website() == team_website)
+    assert sql(team_query) == team_website
+    assert sql("SELECT count(*) FROM website WHERE domain='localhost'") == "2"
+    print("Real Umami API-key provisioning, personal/team restart and reuse, browser and database analytics verified.")
 finally:
     # Do not log environment variables or database credentials.
     subprocess.run(compose + ["down", "-v", "--remove-orphans"], env=env, check=False)
