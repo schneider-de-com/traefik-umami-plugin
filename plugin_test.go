@@ -190,7 +190,7 @@ func TestScriptAndPrivacy(t *testing.T) {
 	config.WebsiteId = "'><img src=x>"
 	config.TrackViewport = true
 	config.TrackPaths = []string{"/dashboard"}
-	s, err := buildUmamiScript(config)
+	s, err := buildUmamiScript(context.Background(), config)
 	if err != nil || strings.Contains(s, "<img") ||
 		!strings.Contains(s, "client.js") || !strings.Contains(s, "data-auto-track='false'") {
 		t.Fatal("unsafe or incomplete script tag", err)
@@ -304,12 +304,12 @@ func TestSourceModeAndFailure(t *testing.T) {
 	config := testConfig()
 	config.ScriptInjectionMode = SIModeSource
 	config.UmamiHost = server.URL
-	script, err := buildUmamiScript(config)
+	script, err := buildUmamiScript(context.Background(), config)
 	if err != nil || !strings.Contains(script, "window.umami={};") {
 		t.Fatal("source mode not working", err)
 	}
 	config.EvadeGoogleTagManager = true
-	script, err = buildUmamiScript(config)
+	script, err = buildUmamiScript(context.Background(), config)
 	if err != nil || !strings.Contains(script, "el.textContent") {
 		t.Fatal("source mode compatibility", err)
 	}

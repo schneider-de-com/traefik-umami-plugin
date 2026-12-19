@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testOwnerId = "00000000-0000-4000-8000-000000000010"
@@ -41,6 +42,39 @@ func testProvisionConfig(t *testing.T, handler http.HandlerFunc) (*Config, strin
 	config.WebsiteName = "Dashboards"
 	config.UmamiApiKeyEnv = "TEST_UMAMI_API_KEY"
 	return config, key
+}
+
+func newWebsiteHandler(t *testing.T, config *Config) (*PluginHandler, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	handler, err := New(ctx, http.HandlerFunc(provisionApp), config, "test")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	h := handler.(*PluginHandler)
+	t.Cleanup(func() {
+		cancel()
+		if h.websiteInitDone != nil {
+			select {
+			case <-h.websiteInitDone:
+			case <-time.After(5 * time.Second):
+				t.Error("website worker did not stop after cancellation")
+			}
+		}
+	})
+	return h, cancel
+}
+
+func waitForWebsite(t *testing.T, h *PluginHandler) bool {
+	t.Helper()
+	select {
+	case <-h.websiteInitDone:
+		return h.trackingReady()
+	case <-time.After(10 * time.Second):
+		t.Error("timed out waiting for website")
+		return false
+	}
 }
 
 func replyJSON(w http.ResponseWriter, value interface{}) {
@@ -112,8 +146,8 @@ func TestWebsiteProvisionAndReuse(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h, err := New(context.Background(), http.HandlerFunc(provisionApp), config, "test")
-			if err != nil || !h.(*PluginHandler).configIsValid {
+			h, _ := newWebsiteHandler(t, config)
+			if !waitForWebsite(t, h) {
 				t.Error("automatic website could not be resolved")
 				return
 			}
@@ -131,11 +165,12 @@ func TestWebsiteProvisionAndReuse(t *testing.T) {
 	config.CreateNewWebsites = false
 	config.UmamiApiKeyEnv = ""
 	config.UmamiApiKeyFile = configSourceFile(t, key+"\n")
-	h := makeHandler(t, config, http.HandlerFunc(provisionApp)).(*PluginHandler)
+	h, _ := newWebsiteHandler(t, config)
+	ready := waitForWebsite(t, h)
 	mu.Lock()
 	numCreated := created
 	mu.Unlock()
-	if !h.configIsValid || h.config.WebsiteId != stableWebsiteId("user:"+testOwnerId, "dashboard.example") || numCreated != 1 || config.WebsiteId != "" || len(config.Domains) != 0 {
+	if !ready || h.config.WebsiteId != stableWebsiteId("user:"+testOwnerId, "dashboard.example") || numCreated != 1 || config.WebsiteId != "" || len(config.Domains) != 0 {
 		t.Fatal("website not reused, duplicate created or caller configuration mutated")
 	}
 	// A management endpoint is never forwarded through the public middleware.
@@ -168,11 +203,12 @@ func TestWebsiteTeamPagination(t *testing.T) {
 		replyJSON(w, websitePage{Data: data, Count: 3, Page: page, PageSize: 1})
 	})
 	config.UmamiTeamId = testTeamId
-	h := makeHandler(t, config, http.HandlerFunc(provisionApp)).(*PluginHandler)
+	h, _ := newWebsiteHandler(t, config)
+	ready := waitForWebsite(t, h)
 	mu.Lock()
 	numPages := len(pages)
 	mu.Unlock()
-	if !h.configIsValid || h.config.WebsiteId != wanted || numPages != 3 {
+	if !ready || h.config.WebsiteId != wanted || numPages != 3 {
 		t.Fatal("team website was not found on later page")
 	}
 }
@@ -207,9 +243,11 @@ func TestWebsiteProvisionFailures(t *testing.T) {
 				tc.respond(w, r)
 			})
 			config.CreateNewWebsites = tc.name != "missing lookup-only"
-			h := makeHandler(t, config, http.HandlerFunc(provisionApp)).(*PluginHandler)
-			if h.configIsValid || provisionHTML(h, "dashboard.example", "/").Body.String() != "<body>ok</body>" {
-				t.Fatal("invalid provision did not fail open for app traffic")
+			if err := validateConfig(config); err != nil {
+				t.Fatal(err)
+			}
+			if id, err := resolveWebsite(context.Background(), config); err == nil || id != "" {
+				t.Fatal("invalid provision was accepted")
 			}
 		})
 	}
@@ -223,9 +261,74 @@ func TestWebsiteManagementRedirectNotFollowed(t *testing.T) {
 	config, _ := testProvisionConfig(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 	})
-	h := makeHandler(t, config, http.HandlerFunc(provisionApp)).(*PluginHandler)
-	if h.configIsValid {
+	if err := validateConfig(config); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := resolveWebsite(context.Background(), config); err == nil || id != "" {
 		t.Fatal("redirect accepted")
+	}
+}
+
+func TestWebsiteInitializationRecoversWithoutBlocking(t *testing.T) {
+	requestStarted := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	config, _ := testProvisionConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		first := false
+		once.Do(func() {
+			first = true
+			close(requestStarted)
+		})
+		if first {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		replyJSON(w, websitePage{Data: []umamiWebsite{{ID: testOwnerId, Domain: "dashboard.example"}}, Count: 1, Page: 1, PageSize: websitePageSize})
+	})
+
+	// New must return before Umami responds; serving requests must not wait either.
+	h, _ := newWebsiteHandler(t, config)
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("website initialization did not start")
+	}
+	if h.trackingReady() || provisionHTML(h, "dashboard.example", "/").Body.String() != "<body>ok</body>" {
+		t.Fatal("pending initialization did not pass through")
+	}
+
+	// A temporary outage must be retried on the same handler.
+	close(release)
+	if !waitForWebsite(t, h) || !strings.Contains(provisionHTML(h, "dashboard.example", "/").Body.String(), testOwnerId) {
+		t.Fatal("tracking did not recover")
+	}
+}
+
+func TestWebsiteInitializationStopsOnContextCancellation(t *testing.T) {
+	requestStarted := make(chan struct{})
+	var once sync.Once
+	config, _ := testProvisionConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(requestStarted) })
+		<-r.Context().Done()
+	})
+	h, cancel := newWebsiteHandler(t, config)
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("website initialization did not start")
+	}
+	cancel()
+	select {
+	case <-h.websiteInitDone:
+		if h.trackingReady() || provisionHTML(h, "dashboard.example", "/").Body.String() != "<body>ok</body>" {
+			t.Fatal("cancelled initialization should not track")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled initialization did not stop")
 	}
 }
 
