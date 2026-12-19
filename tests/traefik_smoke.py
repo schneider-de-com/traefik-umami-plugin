@@ -3,6 +3,7 @@ import base64
 import hashlib
 import http.client
 import socket
+import secrets
 import json
 import pathlib
 import subprocess
@@ -11,6 +12,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 calls = []
+received_events = []
+tracker_script = b'window.umami={track:function(){}};'
 
 class Backend(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -24,7 +27,7 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         calls.append((self.path, self.headers.get("Accept-Encoding")))
         if self.path == "/script.js":
-            self.reply(b"window.umami={track:function(){}};", "application/javascript")
+            self.reply(tracker_script, "application/javascript")
         elif self.path == "/ws":
             key = self.headers["Sec-WebSocket-Key"]
             accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -50,7 +53,9 @@ class Backend(BaseHTTPRequestHandler):
 
     def do_POST(self):
         calls.append((self.path, self.headers.get("Authorization")))
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/api/send":
+            received_events.append(json.loads(data))
         self.reply(b"{}", "application/json")
 
 
@@ -62,7 +67,7 @@ config = root / "tests" / "traefik-dynamic.yml"
 args = ["docker", "run", "--rm", "-d", "--name", container, "--network", "host",
         "-v", f"{root}:/plugins-local/src/github.com/schneider-de-com/traefik-umami-plugin:ro",
         "-v", f"{config}:/dynamic.yml:ro",
-        "traefik:v3.8.3", "--entrypoints.web.address=:18080",
+        "traefik:v3.8.3@sha256:06107e29a84b949f5c194b49407c5d09370ebc7e43d4fb1ae2b4652231cf7fb7", "--entrypoints.web.address=:18080",
         "--providers.file.filename=/dynamic.yml",
         "--experimental.localplugins.umami.modulename=github.com/schneider-de-com/traefik-umami-plugin",
         "--log.level=DEBUG"]
@@ -89,18 +94,30 @@ try:
     else:
         raise AssertionError("Traefik did not start or did not inject the script")
     assert b"/_umami/client.js" in body, body
+    assert b"integrity='sha256-" in body, body
     assert ("/", "identity") in calls, calls
     assert request("GET", "/api", {"Accept": "application/json"})[2] == b"{}"
     assert request("POST", "/form", {"Accept": "text/html"}, b"test")[2] == b"{}"
     assert sum(path == "/form" for path, _ in calls) == 1, calls
     assert request("GET", "/_umami/client.js")[0] == 200
     assert request("GET", "/_umami/script.js")[0] == 200
-    event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view"}})
-    assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward"}, event)[0] == 200
+    tracker_script = b"/* changed tracker */"
+    assert request("GET", "/_umami/script.js")[0] == 502
+    assert request("GET", "/", {"Accept": "text/html"})[0] == 200
+    tracker_script = b'window.umami={track:function(){}};'
+    event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test?token=private-test-value", "hostname": "forged.test", "name": "dashboard_view", "data": {"dashboard": "forged", "viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
+    assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward", "Content-Type": "application/json"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
+    assert received_events[-1]["payload"]["data"].get("dashboard_path") == "/test", received_events
+    assert received_events[-1]["payload"]["data"].get("viewport") == "800x600", received_events
+    assert received_events[-1]["payload"]["data"].get("breakpoint") == "medium", received_events
+    assert received_events[-1]["payload"].get("hostname") == "127.0.0.1", received_events
+    assert received_events[-1]["payload"].get("url") == "/test", received_events
+    assert received_events[-1]["payload"]["data"].get("dashboard") == "test", received_events
     assert request("GET", "/stream", {"Accept": "text/event-stream"})[2] == b"data: x\n\n"
     with socket.create_connection(("127.0.0.1", 18080), timeout=5) as ws:
-        ws.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost:18080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        key = base64.b64encode(secrets.token_bytes(16))
+        ws.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost:18080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n")
         data = b""
         while b"\r\n\r\n" not in data:
             part = ws.recv(4096)
@@ -109,13 +126,15 @@ try:
             data += part
         header, frame = data.split(b"\r\n\r\n", 1)
         assert b"101 " in header, header
+        expected_accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        assert expected_accept in header, header
         while len(frame) < 4:
             part = ws.recv(4096)
             if not part:
                 break
             frame += part
         assert frame == b"\x81\x02ok", frame
-    print("Traefik runtime smoke test passed (HTML/API/POST/analytics/SSE/WebSocket)")
+    print("Traefik runtime smoke test passed (HTML/API/POST/analytics/SRI/tampered tracker/SSE/WebSocket)")
 finally:
     subprocess.run(["docker", "logs", "--tail", "100", container], check=False)
     subprocess.run(["docker", "rm", "-f", container], check=False)

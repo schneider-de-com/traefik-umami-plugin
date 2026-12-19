@@ -17,6 +17,7 @@ import (
 func testConfig() *Config {
 	config := CreateConfig()
 	config.UmamiHost = "http://localhost:3000"
+	config.AllowInsecureHTTP = true
 	config.WebsiteId = "test-website"
 	return config
 }
@@ -334,6 +335,7 @@ func TestForwardIPAndCapacity(t *testing.T) {
 		t.Fatal("untrusted address accepted")
 	}
 	config.TrustForwardedFor = true
+	config.TrustedProxyCIDRs = []string{"192.0.2.0/24"}
 	writeClientIP(headers, req, config)
 	if headers.Get("X-Umami-Client-IP") != "203.0.113.1" {
 		t.Fatal("trusted address not used")

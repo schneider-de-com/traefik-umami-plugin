@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,7 +33,67 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
+      - name: Go security analysis
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          gosec -severity high -confidence medium ./...
+      - name: Fuzz HTTP payload and HTML injection
+        run: |
+          go test -run='^$' -fuzz=FuzzCleanTrackingBody -fuzztime=15s
+          go test -run='^$' -fuzz=FuzzHTMLInjection -fuzztime=15s
       - name: Client tests
         run: node --test tests/viewport.test.cjs
+
+  traefik:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Traefik local plugin smoke test
         run: python3 tests/traefik_smoke.py
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install browser test dependencies
+        run: |
+          python3 -m pip install playwright==1.66.0
+          python3 -m playwright install --with-deps chromium
+      - name: Real browser, Traefik and Umami
+        run: python3 tests/umami_browser.py
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Scan demo images
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          # Compose is the source of truth for the demo image pins.
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)" UMAMI_DB_PASSWORD="$(openssl rand -hex 32)"
+          export UMAMI_APP_SECRET="$(openssl rand -hex 32)" UMAMI_TWO_FACTOR_KEY="$(openssl rand -hex 32)"
+          images=$(docker compose -f demo/docker-compose.yml config --images)
+          for image in $images; do
+            docker buildx imagetools inspect "$image" | sed -n '1,5p'
+            docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image --image-src remote --scanners vuln --severity HIGH,CRITICAL --exit-code 0 "$image"
+          done
+
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Repository secret scan
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f dir /repo --redact=100 --verbose --no-banner

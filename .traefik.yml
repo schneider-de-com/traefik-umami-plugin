@@ -9,9 +9,10 @@ summary: 'Integrate Umami into any web service. Request forwarding, script injec
 testData:
   forwardPath: umami
   umamiHost: "http://localhost:3000"
+  allowInsecureHTTP: true
   websiteId: "00000000-0000-4000-8000-000000000001"
   autoTrack: true
-  doNotTrack: false
+  doNotTrack: true
   cache: false
   domains: []
   evadeGoogleTagManager: false

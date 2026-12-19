@@ -10,6 +10,9 @@ http:
       plugin:
         umami:
           umamiHost: http://127.0.0.1:18081
+          allowInsecureHTTP: true
+          scriptSHA256: "bd5477fb9a42f3627212063be8c195f056380e8c5fb7085acd9dc1a40f07d168"
+          trackingEvent: dashboard_view
           websiteId: ci
           trackViewport: true
           trackDeviceId: true

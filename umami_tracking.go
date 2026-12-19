@@ -44,11 +44,11 @@ const parseAcceptLanguagePattern = `([a-zA-Z\-]+)(?:;q=\d\.\d)?(?:,\s)?`
 var parseAcceptLanguageRegexp = regexp.MustCompile(parseAcceptLanguagePattern)
 
 func parseAcceptLanguage(acceptLanguage string) string {
-	matches := parseAcceptLanguageRegexp.FindAllStringSubmatch(acceptLanguage, -1)
+	matches := parseAcceptLanguageRegexp.FindStringSubmatch(acceptLanguage)
 	if len(matches) == 0 {
 		return ""
 	}
-	return matches[0][1]
+	return matches[1]
 }
 
 func buildTrackingRequest(clientReq *http.Request, config *Config) (*http.Request, error) {
@@ -81,9 +81,14 @@ func buildTrackingRequest(clientReq *http.Request, config *Config) (*http.Reques
 }
 
 // send the tracking request to umami's /api/send.
-func sendTrackingRequest(trackingReq *http.Request) error {
-	// make request
-	trackingRes, err := umamiClient.Do(trackingReq)
+func sendTrackingRequest(trackingReq *http.Request, config *Config) error {
+	// Never send server-side telemetry to a destination supplied by a caller.
+	// The operator's upstream was validated during middleware initialization.
+	if trackingReq == nil || trackingReq.URL == nil || trackingReq.Method != http.MethodPost ||
+		trackingReq.URL.String() != config.UmamiHost+"/api/send" || trackingReq.Host != trackingReq.URL.Host {
+		return fmt.Errorf("invalid tracking destination")
+	}
+	trackingRes, err := umamiClient.Do(trackingReq) // #nosec G704 -- exact validated operator destination; redirects disabled.
 	if err != nil {
 		return err
 	}
@@ -140,7 +145,7 @@ func buildAndSendTrackingRequest(req *http.Request, config *Config) error {
 	}
 
 	// send tracking request
-	err = sendTrackingRequest(trackingReq)
+	err = sendTrackingRequest(trackingReq, config)
 	if err != nil {
 		return err
 	}
