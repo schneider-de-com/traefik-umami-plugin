@@ -38,7 +38,7 @@ experimental:
 With the plugin installed, you can configure a middleware in a dynamic configuration such as a `config.yml` or docker labels.
 Inside `traefik-umami-plugin` the plugin can be configured.
 
-Only `umamiHost` and `websiteId` options are required to get started.
+Only `umamiHost` and `websiteId` are required to get started (each may also be supplied through an external source, see below).
 The middleware can then be used in a [router](https://doc.traefik.io/traefik/routing/routers/#middlewares_1). Remember to reference the correct [provider namespace](https://doc.traefik.io/traefik/providers/overview/#provider-namespace).
 
 
@@ -86,6 +86,63 @@ http:
 | `umamiHost` | -       | `string` | Umami server host, reachable from within traefik (container). e.g. `https://umami.example` |
 | `websiteId` | -       | `string` | Website ID as configured in umami.                                             |
 
+
+## External configuration values
+
+The three deployment-specific string options can be set directly (as before), read from an environment variable, or read from a mounted file. This keeps values out of the dynamic Traefik configuration and Docker labels. Only one source per option may be configured; the options are independent and can be mixed.
+
+| Direct value | Environment variable **name** | Absolute file path |
+| --- | --- | --- |
+| `umamiHost` | `umamiHostEnv` | `umamiHostFile` |
+| `websiteId` | `websiteIdEnv` | `websiteIdFile` |
+| `scriptSHA256` | `scriptSHA256Env` | `scriptSHA256File` |
+
+Example dynamic middleware configuration using environment variables from the **Traefik process** (not the proxied service):
+
+```yaml
+http:
+  middlewares:
+    my-umami-middleware:
+      plugin:
+        traefik-umami-plugin:
+          umamiHostEnv: UMAMI_HOST
+          websiteIdEnv: UMAMI_WEBSITE_ID
+          scriptSHA256Env: UMAMI_SCRIPT_SHA256
+```
+
+Pass these variables to the Traefik container explicitly, for example via a Compose service's `env_file` or `environment`. The `Env` properties contain variable names, not values or `${...}` expressions. Omit `scriptSHA256Env` if script pinning is not configured.
+
+Alternatively, reference mounted Docker secrets or other protected, read-only files:
+
+```yaml
+http:
+  middlewares:
+    my-umami-middleware:
+      plugin:
+        traefik-umami-plugin:
+          umamiHost: "https://umami.example"
+          websiteIdFile: /run/secrets/umami_website_id
+          scriptSHA256File: /run/secrets/umami_script_sha256
+```
+
+Example Compose fragment for an existing Traefik service (the files are created and managed outside Git):
+
+```yaml
+services:
+  traefik:
+    secrets:
+      - umami_website_id
+      - umami_script_sha256
+secrets:
+  umami_website_id:
+    file: ./secrets/umami_website_id
+  umami_script_sha256:
+    file: ./secrets/umami_script_sha256
+```
+
+Each file must contain only one value, be readable by the Traefik process and be a regular file, at most 4 KiB. Operator-managed symlinks are supported. Surrounding whitespace (including a final newline) is trimmed from both external sources. Empty, missing, oversized, unreadable, malformed or conflicting sources disable tracking for that middleware, without interrupting the application; there is no fallback to another source or to an unpinned tracker. Resolved values, environment variable names and file paths are not printed by the plugin's error logger. Configure the files and their parent directories so that untrusted users cannot modify them. Values are resolved once when the middleware is created; recreate/restart Traefik after changing external values, particularly if its environment or a mounted file changes. If a Yaegi v2 mount restriction is configured, allow read access to the secret directory in the plugin settings.
+
+**Security boundary:** The Umami website ID and tracker integrity digest are public browser configuration, not authentication secrets, and still appear in the generated HTML when used for injection. External sources keep them out of checked-in deployment configuration, not out of the browser. The internal Umami host is not injected. The plugin does not accept Umami admin passwords, API keys or upstream URL credentials; never use the website ID field for those. For actual secrets, file mounts are preferred to environment variables where possible, because container environment variables may be visible through inspection or diagnostics. See [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/).
 
 ## Request Forwarding
 

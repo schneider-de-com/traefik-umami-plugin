@@ -7,6 +7,7 @@ import secrets
 import json
 import pathlib
 import subprocess
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,9 +65,19 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 root = pathlib.Path.cwd()
 container = "traefik-umami-ci"
 config = root / "tests" / "traefik-dynamic.yml"
+source_dir = tempfile.TemporaryDirectory()
+source_path = pathlib.Path(source_dir.name)
+(source_path / "host").write_text("http://127.0.0.1:18081\n")
+(source_path / "website").write_text("ci\n")
+digest = hashlib.sha256(tracker_script).hexdigest()
+(source_path / "digest").write_text(digest + "\n")
 args = ["docker", "run", "--rm", "-d", "--name", container, "--network", "host",
         "-v", f"{root}:/plugins-local/src/github.com/schneider-de-com/traefik-umami-plugin:ro",
         "-v", f"{config}:/dynamic.yml:ro",
+        "-v", f"{source_path}:/run/secrets/umami-ci:ro",
+        "-e", "UMAMI_CI_HOST=http://127.0.0.1:18081",
+        "-e", "UMAMI_CI_WEBSITE=ci-env",
+        "-e", f"UMAMI_CI_DIGEST={digest}",
         "traefik:v3.8.3@sha256:06107e29a84b949f5c194b49407c5d09370ebc7e43d4fb1ae2b4652231cf7fb7", "--entrypoints.web.address=:18080",
         "--providers.file.filename=/dynamic.yml",
         "--experimental.localplugins.umami.modulename=github.com/schneider-de-com/traefik-umami-plugin",
@@ -94,7 +105,15 @@ try:
     else:
         raise AssertionError("Traefik did not start or did not inject the script")
     assert b"/_umami/client.js" in body, body
-    assert b"integrity='sha256-" in body, body
+    integrity = b"integrity='sha256-" + base64.b64encode(bytes.fromhex(digest)) + b"'"
+    assert integrity in body, body
+    assert b"data-website-id='ci'" in body, body
+    assert b"/run/secrets" not in body and b"UMAMI_CI_" not in body, body
+    assert b"127.0.0.1:18081" not in body, body
+    status, _, alternate_body = request("GET", "/env-website", {"Accept": "text/html"})
+    assert status == 200 and b"data-website-id='ci-env'" in alternate_body and integrity in alternate_body, alternate_body
+    status, _, missing_body = request("GET", "/missing-source", {"Accept": "text/html"})
+    assert status == 200 and missing_body == b"<html><body>ok</body></html>", missing_body
     assert ("/", "identity") in calls, calls
     assert request("GET", "/api", {"Accept": "application/json"})[2] == b"{}"
     assert request("POST", "/form", {"Accept": "text/html"}, b"test")[2] == b"{}"
@@ -134,8 +153,9 @@ try:
                 break
             frame += part
         assert frame == b"\x81\x02ok", frame
-    print("Traefik runtime smoke test passed (HTML/API/POST/analytics/SRI/tampered tracker/SSE/WebSocket)")
+    print("Traefik runtime smoke test passed (env/file sources, missing-source pass-through, HTML/API/POST/analytics/SRI/tampered tracker/SSE/WebSocket)")
 finally:
     subprocess.run(["docker", "logs", "--tail", "100", container], check=False)
     subprocess.run(["docker", "rm", "-f", container], check=False)
     server.shutdown()
+    source_dir.cleanup()

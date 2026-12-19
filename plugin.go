@@ -23,9 +23,15 @@ type Config struct {
 	ForwardPath            string   `json:"forwardPath"`
 	AllowInsecureHTTP      bool     `json:"allowInsecureHTTP"`
 	ScriptSHA256           string   `json:"scriptSHA256"`
+	ScriptSHA256Env        string   `json:"scriptSHA256Env"`
+	ScriptSHA256File       string   `json:"scriptSHA256File"`
 	TrustedProxyCIDRs      []string `json:"trustedProxyCIDRs"`
 	UmamiHost              string   `json:"umamiHost"`
+	UmamiHostEnv           string   `json:"umamiHostEnv"`
+	UmamiHostFile          string   `json:"umamiHostFile"`
 	WebsiteId              string   `json:"websiteId"`
+	WebsiteIdEnv           string   `json:"websiteIdEnv"`
+	WebsiteIdFile          string   `json:"websiteIdFile"`
 	AutoTrack              bool     `json:"autoTrack"`
 	DoNotTrack             bool     `json:"doNotTrack"`
 	Cache                  bool     `json:"cache"`
@@ -103,6 +109,11 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	h.forwardSlots = make(chan struct{}, 16)
 	h.sendSlots = make(chan struct{}, 32)
 	h.injectionSlots = make(chan struct{}, 32)
+	if err := resolveConfigSources(&h.config); err != nil {
+		h.log(err.Error())
+		h.configIsValid = false
+		return h, nil
+	}
 	if err := validateConfig(&h.config); err != nil {
 		h.log(err.Error())
 		h.configIsValid = false
