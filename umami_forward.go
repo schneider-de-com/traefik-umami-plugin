@@ -8,10 +8,15 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+ "path"
+ "regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var displayPattern = regexp.MustCompile(`^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$`)
+var deviceIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
 
 const maxForwardBody = 64 * 1024
 const maxForwardResponse = 2 * 1024 * 1024
@@ -91,11 +96,17 @@ func cleanTrackingBody(body []byte, config *Config, hostname string) ([]byte, er
 			envelope.Payload[name], _ = json.Marshal(cleanURL(value))
 		}
 	}
-	return json.Marshal(envelope)
+	if config.TrackViewport {
+  if err := cleanViewportPayload(envelope.Type, envelope.Payload, config); err != nil {
+   return nil, err
+  }
+ }
+ return json.Marshal(envelope)
 }
 
 func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request, pathAfter string) {
 	if h.excluded(req) {
+  h.record(eventDropped)
 		rw.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -103,7 +114,9 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 	if pathAfter == "api/send" {
 		method = http.MethodPost
 	}
-	if req.Method != method {
+	outcome := eventRejected
+ if pathAfter == "api/send" { defer func() { h.record(outcome) }() }
+ if req.Method != method {
 		rw.Header().Set("Allow", method)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -116,10 +129,13 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 		return
 	}
 	// Bound simultaneous analytics requests independently of application traffic.
-	select {
-	case h.forwardSlots <- struct{}{}:
-		defer func() { <-h.forwardSlots }()
+	slots := h.forwardSlots
+ if method == http.MethodPost { slots = h.sendSlots }
+ select {
+ case slots <- struct{}{}:
+  defer func() { <-slots }()
 	default:
+  outcome = eventDropped
 		rw.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -130,12 +146,12 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 		if origin := req.Header.Get("Origin"); origin != "" {
 			u, err := url.Parse(origin)
 			if err != nil || !strings.EqualFold(u.Host, req.Host) ||
-				(u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+				(u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 				rw.WriteHeader(http.StatusForbidden)
 				return
 			}
 		}
-		if req.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if req.Header.Get("Sec-Fetch-Site") == "cross-site" || req.Header.Get("Sec-Fetch-Site") == "same-site" {
 			rw.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -165,19 +181,21 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 		body = bytes.NewReader(data)
 	}
 
-	proxyReq, err := http.NewRequestWithContext(req.Context(), method, h.config.UmamiHost+"/"+pathAfter, body)
+	outcome = eventFailed
+ proxyReq, err := http.NewRequestWithContext(req.Context(), method, h.config.UmamiHost+"/"+pathAfter, body)
 	if err != nil {
 		rw.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	copyAnalyticsHeaders(proxyReq.Header, req.Header)
+ if h.config.TrackViewport { proxyReq.Header.Del("X-Umami-Cache") }
 	writeClientIP(proxyReq.Header, req, &h.config)
 	if method == http.MethodPost {
 		proxyReq.Header.Set("Content-Type", "application/json")
 	}
 	proxyRes, err := umamiClient.Do(proxyReq)
 	if err != nil {
-		h.log("Umami forwarding failed")
+		if pathAfter != "api/send" { h.record(eventFailed) }
 		rw.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -194,7 +212,7 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 		return
 	}
 	if pathAfter == "script.js" {
-		if proxyRes.StatusCode != http.StatusOK || !isJavaScript(proxyRes.Header.Get("Content-Type")) {
+		if proxyRes.StatusCode != http.StatusOK || !isJavaScript(proxyRes.Header.Get("Content-Type")) || !validScriptDigest(data, &h.config) {
 			rw.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -210,11 +228,102 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 	}
 	rw.Header().Set("X-Content-Type-Options", "nosniff")
 	rw.Header().Set("Cache-Control", "no-store")
-	if proxyRes.StatusCode == http.StatusNoContent || proxyRes.StatusCode == http.StatusResetContent {
+	if proxyRes.StatusCode >= 200 && proxyRes.StatusCode < 300 { outcome = eventAccepted }
+ if proxyRes.StatusCode == http.StatusNoContent || proxyRes.StatusCode == http.StatusResetContent {
 		rw.WriteHeader(proxyRes.StatusCode)
 		return
 	}
 	rw.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	rw.WriteHeader(proxyRes.StatusCode)
 	_, _ = rw.Write(data)
+}
+
+
+// Require a canonical application path; no absolute URLs or hidden path separators.
+func trackingPath(value string) (string, error) {
+ u, err := url.ParseRequestURI(value)
+ if err != nil || u.IsAbs() || !strings.HasPrefix(value, "/") || u.RawQuery != "" ||
+  u.ForceQuery || u.Fragment != "" || strings.ContainsAny(u.Path, "\\?#") || len(value) > 1024 ||
+  strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") ||
+  strings.Contains(u.Path, "//") || (u.Path != "/" && path.Clean(u.Path) != strings.TrimRight(u.Path, "/")) {
+  return "", fmt.Errorf("invalid tracking path")
+ }
+ return u.Path, nil
+}
+
+// The viewport adapter has a deliberately small, documented event schema.
+// Generic Umami mode retains its documented custom-event compatibility.
+func cleanViewportPayload(kind string, payload map[string]json.RawMessage, config *Config) error {
+ var name, rawPath string
+ if kind != "event" || json.Unmarshal(payload["name"], &name) != nil || (name != config.TrackingEvent && name != "viewport_change" && name != "visible_duration") ||
+  json.Unmarshal(payload["url"], &rawPath) != nil {
+  return fmt.Errorf("invalid viewport event")
+ }
+ p, err := trackingPath(rawPath)
+ if err != nil || (len(config.TrackPaths) > 0 && !pathMatches(p, config.TrackPaths)) || pathMatches(p, config.ExcludePaths) {
+  return fmt.Errorf("excluded or invalid tracking path")
+ }
+ allowed := map[string]bool{"website":true, "hostname":true, "url":true, "name":true, "language":true, "screen":true, "data":true, "id":true}
+ for key := range payload {
+  if !allowed[key] { delete(payload, key) }
+ }
+ var data map[string]json.RawMessage
+ if json.Unmarshal(payload["data"], &data) != nil || data == nil { return fmt.Errorf("invalid event data") }
+ for key, raw := range data {
+  switch key {
+  case "dashboard", "view", "viewport", "screen", "orientation", "device_id", "breakpoint", "navigation_type":
+   var value string
+   if json.Unmarshal(raw, &value) != nil || len(value) > 256 { return fmt.Errorf("invalid event data") }
+   if (key == "viewport" || key == "screen") && !displayPattern.MatchString(value) { return fmt.Errorf("invalid display size") }
+   if key == "orientation" && value != "portrait" && value != "landscape" { return fmt.Errorf("invalid orientation") }
+   if key == "breakpoint" && value != "small" && value != "medium" && value != "large" && value != "extra_large" { return fmt.Errorf("invalid breakpoint") }
+   if key == "navigation_type" && (name != config.TrackingEvent || (value != "initial" && value != "route" && value != "reload" && value != "back_forward" && value != "restore")) { return fmt.Errorf("invalid navigation type") }
+   if key == "device_id" && (!config.TrackDeviceId || !deviceIDPattern.MatchString(value)) { return fmt.Errorf("invalid device ID") }
+  case "viewport_width", "viewport_height", "pixel_ratio", "visible_ms":
+   var value float64
+   if json.Unmarshal(raw, &value) != nil || value <= 0 || value > 300000 { return fmt.Errorf("invalid event dimensions") }
+   if key == "visible_ms" && name != "visible_duration" { return fmt.Errorf("invalid duration event") }
+   if key != "visible_ms" && value > 32768 { return fmt.Errorf("invalid display dimensions") }
+   if key == "pixel_ratio" && value > 16 { return fmt.Errorf("invalid pixel ratio") }
+  default:
+   return fmt.Errorf("unknown viewport property")
+  }
+ }
+ if name == "visible_duration" && data["visible_ms"] == nil { return fmt.Errorf("missing duration") }
+ if name == config.TrackingEvent && data["navigation_type"] == nil { return fmt.Errorf("missing navigation type") }
+ // Derive route labels server-side instead of trusting arbitrary labels.
+ segments := strings.Split(strings.Trim(p, "/"), "/")
+ dashboard, view := segments[0], strings.Join(segments[1:], "/")
+ if dashboard == "" { dashboard = "/" }
+ if view == "" { view = "default" }
+ data["dashboard"], _ = json.Marshal(dashboard)
+ data["view"], _ = json.Marshal(view)
+ data["dashboard_path"], _ = json.Marshal(p)
+ // Recalculate display group from dimensions to keep reports consistent.
+ var width, height int
+ if json.Unmarshal(data["viewport_width"], &width) != nil || json.Unmarshal(data["viewport_height"], &height) != nil || width < 1 || height < 1 {
+  return fmt.Errorf("missing viewport dimensions")
+ }
+ breakpoint := "extra_large"
+ switch {
+ case width < 600: breakpoint = "small"
+ case width < 1024: breakpoint = "medium"
+ case width < 1440: breakpoint = "large"
+ }
+ orientation := "portrait"
+ if width >= height { orientation = "landscape" }
+ data["viewport"], _ = json.Marshal(fmt.Sprintf("%dx%d", width, height))
+ data["breakpoint"], _ = json.Marshal(breakpoint)
+ data["orientation"], _ = json.Marshal(orientation)
+ if config.TrackDeviceId {
+  if id, ok := data["device_id"]; ok { payload["id"] = id } else { delete(payload, "id") }
+ } else { delete(payload, "id") }
+ for _, key := range []string{"language", "screen"} {
+  if raw, ok := payload[key]; ok {
+   var value string
+   if json.Unmarshal(raw, &value) != nil || len(value) > 64 { return fmt.Errorf("invalid event metadata") }
+  }
+ }
+ payload["data"], _ = json.Marshal(data)
+ return nil
 }

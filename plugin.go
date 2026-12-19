@@ -4,6 +4,8 @@ package traefik_umami_plugin
 import (
 	"bytes"
 	"context"
+ "encoding/hex"
+ "net"
 	"fmt"
 	"log"
 	"mime"
@@ -19,7 +21,10 @@ import (
 // Config the plugin configuration.
 type Config struct {
 	ForwardPath            string   `json:"forwardPath"`
-	UmamiHost              string   `json:"umamiHost"`
+	AllowInsecureHTTP      bool     `json:"allowInsecureHTTP"`
+ ScriptSHA256           string   `json:"scriptSHA256"`
+ TrustedProxyCIDRs      []string `json:"trustedProxyCIDRs"`
+ UmamiHost              string   `json:"umamiHost"`
 	WebsiteId              string   `json:"websiteId"`
 	AutoTrack              bool     `json:"autoTrack"`
 	DoNotTrack             bool     `json:"doNotTrack"`
@@ -46,7 +51,7 @@ func CreateConfig() *Config {
 		UmamiHost:              "",
 		WebsiteId:              "",
 		AutoTrack:              true,
-		DoNotTrack:             false,
+		DoNotTrack:             true,
 		Cache:                  false,
 		Domains:                []string{},
 		EvadeGoogleTagManager:  false,
@@ -75,7 +80,9 @@ type PluginHandler struct {
 	LogHandler     *log.Logger
 	trackingSlots  chan struct{}
 	forwardSlots   chan struct{}
+ sendSlots      chan struct{}
 	injectionSlots chan struct{}
+ stats analyticsStats
 }
 
 // New created a new Demo plugin.
@@ -93,7 +100,8 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	// Invalid configuration disables tracking without taking the service offline.
 	// Bound concurrent analytics requests and buffered HTML per middleware instance.
 	h.trackingSlots = make(chan struct{}, 16)
-	h.forwardSlots = make(chan struct{}, 32)
+	h.forwardSlots = make(chan struct{}, 16)
+ h.sendSlots = make(chan struct{}, 32)
 	h.injectionSlots = make(chan struct{}, 32)
 	if err := validateConfig(&h.config); err != nil {
 		h.log(err.Error())
@@ -129,14 +137,39 @@ func validateConfig(config *Config) error {
 		return fmt.Errorf("invalid forwardPath or missing websiteId")
 	}
 	if !strings.Contains(config.UmamiHost, "://") {
-		config.UmamiHost = "http://" + config.UmamiHost
+		config.UmamiHost = "https://" + config.UmamiHost
 	}
 	u, err := url.Parse(config.UmamiHost)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return fmt.Errorf("umamiHost must be an HTTP(S) URL without credentials, query or fragment")
 	}
-	config.UmamiHost = strings.TrimRight(config.UmamiHost, "/")
+	if u.Scheme == "http" && !config.AllowInsecureHTTP {
+  return fmt.Errorf("HTTPS required; explicitly set allowInsecureHTTP for a trusted isolated network")
+ }
+ if config.ScriptSHA256 != "" {
+  digest, err := hex.DecodeString(config.ScriptSHA256)
+  if err != nil || len(digest) != 32 {
+   return fmt.Errorf("scriptSHA256 must be a 64-character hexadecimal SHA-256 digest")
+  }
+  config.ScriptSHA256 = strings.ToLower(config.ScriptSHA256)
+ }
+ if config.TrustForwardedFor && len(config.TrustedProxyCIDRs) == 0 {
+  return fmt.Errorf("trustForwardedFor requires trustedProxyCIDRs")
+ }
+ for _, cidr := range config.TrustedProxyCIDRs {
+  if _, _, err := net.ParseCIDR(cidr); err != nil {
+   return fmt.Errorf("invalid trustedProxyCIDRs entry")
+  }
+ }
+ for _, prefixes := range [][]string{config.TrackPaths, config.ExcludePaths} {
+  for _, prefix := range prefixes {
+   if _, err := trackingPath(prefix); err != nil {
+    return fmt.Errorf("invalid tracking path prefix")
+   }
+  }
+ }
+ config.UmamiHost = strings.TrimRight(config.UmamiHost, "/")
 	if config.ScriptInjectionMode != SIModeTag && config.ScriptInjectionMode != SIModeSource {
 		return fmt.Errorf("invalid scriptInjectionMode")
 	}
@@ -146,7 +179,7 @@ func validateConfig(config *Config) error {
 	if config.TrackingEvent == "" {
 		config.TrackingEvent = "page_view"
 	}
-	if !eventPattern.MatchString(config.TrackingEvent) {
+	if !eventPattern.MatchString(config.TrackingEvent) || (config.TrackViewport && (config.TrackingEvent == "viewport_change" || config.TrackingEvent == "visible_duration")) {
 		return fmt.Errorf("invalid trackingEvent")
 	}
 	if config.TrackViewport && (config.ScriptInjectionMode != SIModeTag || config.EvadeGoogleTagManager) {
@@ -218,28 +251,33 @@ func (h *PluginHandler) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		myrw := &responseWriter{ResponseWriter: rw, statusCode: http.StatusOK}
 		h.next.ServeHTTP(myrw, upstream)
 		injected = myrw.finish(h.scriptHtml)
+  if !injected { h.record(injectionSkipped) }
 	} else {
+  if h.config.ScriptInjection && canInject(req) { h.record(injectionSkipped) }
 		h.next.ServeHTTP(rw, req)
 	}
 
-	if shouldServerSideTrack(req, &h.config, injected, h) {
+	if shouldServerSideTrack(req, &h.config, injected, h) && (len(h.config.TrackPaths) == 0 || pathMatches(req.URL.Path, h.config.TrackPaths)) {
 		// Limit outstanding jobs so an unreachable analytics server cannot exhaust resources.
 		select {
 		case h.trackingSlots <- struct{}{}:
 			trackingReq, err := buildTrackingRequest(req, &h.config)
 			if err != nil {
 				<-h.trackingSlots
-				h.log("could not build server-side tracking request")
+				h.record(eventFailed)
 				return
 			}
 			go func() {
 				defer func() { <-h.trackingSlots }()
 				if err := sendTrackingRequest(trackingReq); err != nil {
-					h.log("server-side tracking failed")
+					h.record(eventFailed)
+    } else {
+     h.record(eventAccepted)
 				}
 			}()
 		default:
 			// Drop analytics rather than block the application.
+   h.record(eventDropped)
 		}
 	}
 }
@@ -276,10 +314,12 @@ func (w *responseWriter) WriteHeader(statusCode int) {
 	}
 	w.statusCode = statusCode
 	w.wroteHeader = true
-	contentType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
+	contentType, params, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
+ charset := strings.ToLower(params["charset"])
 	encoding := w.Header().Get("Content-Encoding")
 	// Attachments, partial responses, streams and already compressed data are untouched.
 	if statusCode != http.StatusOK || contentType != "text/html" ||
+  (charset != "" && charset != "utf-8" && charset != "utf8" && charset != "us-ascii") ||
 		(encoding != "" && !strings.EqualFold(encoding, "identity")) ||
 		w.Header().Get("Content-Disposition") != "" || w.Header().Get("Content-Range") != "" ||
 		w.Header().Get("Trailer") != "" {

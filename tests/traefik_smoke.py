@@ -95,7 +95,7 @@ try:
     assert sum(path == "/form" for path, _ in calls) == 1, calls
     assert request("GET", "/_umami/client.js")[0] == 200
     assert request("GET", "/_umami/script.js")[0] == 200
-    event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view"}})
+    event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view", "data": {"viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
     assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
     assert request("GET", "/stream", {"Accept": "text/event-stream"})[2] == b"data: x\n\n"

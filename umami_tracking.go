@@ -44,11 +44,11 @@ const parseAcceptLanguagePattern = `([a-zA-Z\-]+)(?:;q=\d\.\d)?(?:,\s)?`
 var parseAcceptLanguageRegexp = regexp.MustCompile(parseAcceptLanguagePattern)
 
 func parseAcceptLanguage(acceptLanguage string) string {
-	matches := parseAcceptLanguageRegexp.FindAllStringSubmatch(acceptLanguage, -1)
+	matches := parseAcceptLanguageRegexp.FindStringSubmatch(acceptLanguage)
 	if len(matches) == 0 {
 		return ""
 	}
-	return matches[0][1]
+	return matches[1]
 }
 
 func buildTrackingRequest(clientReq *http.Request, config *Config) (*http.Request, error) {
