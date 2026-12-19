@@ -84,17 +84,18 @@ const (
 
 // PluginHandler a PluginHandler plugin.
 type PluginHandler struct {
-	next           http.Handler
-	name           string
-	config         Config
-	configIsValid  bool
-	scriptHtml     string
-	LogHandler     *log.Logger
-	trackingSlots  chan struct{}
-	forwardSlots   chan struct{}
-	sendSlots      chan struct{}
-	injectionSlots chan struct{}
-	stats          analyticsStats
+	next            http.Handler
+	name            string
+	config          Config
+	configIsValid   bool
+	websiteInitDone chan struct{}
+	scriptHtml      string
+	LogHandler      *log.Logger
+	trackingSlots   chan struct{}
+	forwardSlots    chan struct{}
+	sendSlots       chan struct{}
+	injectionSlots  chan struct{}
+	stats           analyticsStats
 }
 
 // New created a new Demo plugin.
@@ -127,17 +128,15 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	}
 
 	if h.config.WebsiteDomain != "" {
-		websiteId, err := resolveWebsite(ctx, &h.config)
-		if err != nil {
-			h.log(err.Error())
-			h.configIsValid = false
-			return h, nil
-		}
-		h.config.WebsiteId = websiteId
+		// Traefik can itself be the route to Umami. Do not wait for that
+		// route while Traefik is still constructing its router handlers.
+		h.websiteInitDone = make(chan struct{})
+		go h.initializeWebsite(ctx)
+		return h, nil
 	}
 
 	var err error
-	h.scriptHtml, err = buildUmamiScript(&h.config)
+	h.scriptHtml, err = buildUmamiScript(ctx, &h.config)
 	if err != nil {
 		h.log("could not load Umami script; tracking disabled")
 		h.configIsValid = false
@@ -253,7 +252,7 @@ func canInject(req *http.Request) bool {
 }
 
 func (h *PluginHandler) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	if !h.configIsValid {
+	if !h.trackingReady() {
 		h.next.ServeHTTP(rw, req)
 		return
 	}

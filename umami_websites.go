@@ -23,6 +23,8 @@ var umamiApiKeyPattern = regexp.MustCompile(`^umami_[A-Za-z0-9]+$`)
 const websitePageSize = 100
 const maxWebsitePages = 100
 const websiteTimeout = 15 * time.Second
+const initialWebsiteRetry = 2 * time.Second
+const maxWebsiteRetry = time.Minute
 
 // Separate the management client from unauthenticated collection.
 var websiteClient = &http.Client{
@@ -94,6 +96,69 @@ type websitePage struct {
 	Count    int            `json:"count"`
 	Page     int            `json:"page"`
 	PageSize int            `json:"pageSize"`
+}
+
+// Initialize independently of Traefik's router construction. A single worker
+// per middleware retries with bounded backoff and stops on router replacement.
+func (h *PluginHandler) initializeWebsite(ctx context.Context) {
+	defer close(h.websiteInitDone)
+	delay := initialWebsiteRetry
+	lastError := ""
+	for ctx.Err() == nil {
+		websiteId, err := resolveWebsite(ctx, &h.config)
+		if err == nil {
+			config := h.config
+			config.WebsiteId = websiteId
+			var script string
+			script, err = buildUmamiScript(ctx, &config)
+			if err == nil {
+				if ctx.Err() != nil {
+					return
+				}
+				// Closing websiteInitDone publishes both fields to ServeHTTP.
+				h.config.WebsiteId = websiteId
+				h.scriptHtml = script
+				h.log("Umami website resolved; tracking enabled")
+				return
+			}
+			err = fmt.Errorf("could not load Umami script")
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if message := err.Error(); message != lastError {
+			h.log(message + "; tracking pending, will retry")
+			lastError = message
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > maxWebsiteRetry {
+			delay = maxWebsiteRetry
+		}
+	}
+}
+
+// While initialization is pending, or after cancellation without a website,
+// requests go directly to the application. No request waits for Umami.
+func (h *PluginHandler) trackingReady() bool {
+	if !h.configIsValid {
+		return false
+	}
+	if h.websiteInitDone == nil {
+		return true
+	}
+	select {
+	case <-h.websiteInitDone:
+		return h.config.WebsiteId != ""
+	default:
+		return false
+	}
 }
 
 // resolveWebsite is called only on initialization, before script generation.

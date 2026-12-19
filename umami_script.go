@@ -75,14 +75,14 @@ func lastHTMLTag(body []byte, tag string) int {
 	}
 }
 
-func buildUmamiScript(config *Config) (string, error) {
+func buildUmamiScript(ctx context.Context, config *Config) (string, error) {
 	if !config.ScriptInjection {
 		return "", nil
 	}
 	var scriptJs string
 	if config.ScriptInjectionMode == SIModeSource {
 		var err error
-		scriptJs, err = downloadScript(config, context.Background())
+		scriptJs, err = downloadScript(config, ctx)
 		if err != nil {
 			return "", err
 		}
