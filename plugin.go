@@ -277,7 +277,7 @@ func (h *PluginHandler) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			}
 			go func() {
 				defer func() { <-h.trackingSlots }()
-				if err := sendTrackingRequest(trackingReq); err != nil {
+				if err := sendTrackingRequest(trackingReq, &h.config); err != nil {
 					h.record(eventFailed)
 				} else {
 					h.record(eventAccepted)

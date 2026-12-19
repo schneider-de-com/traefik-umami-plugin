@@ -170,3 +170,19 @@ func TestCanonicalPathAndMetadata(t *testing.T) {
 		t.Fatalf("inconsistent screen metadata: %s (%v)", got, err)
 	}
 }
+
+func TestServerTrackingRejectsOtherDestination(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("unexpected request to unconfigured destination")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	config := testConfig()
+	req, err := http.NewRequest(http.MethodPost, target.URL+"/api/send", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendTrackingRequest(req, config); err == nil || err.Error() != "invalid tracking destination" {
+		t.Fatalf("unexpected result: %v", err)
+	}
+}
