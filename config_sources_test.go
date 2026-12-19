@@ -90,18 +90,29 @@ func TestInvalidConfigSourcesFailOpen(t *testing.T) {
 		{"empty env", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdEnv = "TEST_UMAMI_SOURCE_EMPTY" }},
 		{"direct and env", func(c *Config) { c.WebsiteIdEnv = "TEST_UMAMI_SOURCE_VALUE" }},
 		{"direct and file", func(c *Config) { c.WebsiteIdFile = configSourceFile(t, "test") }},
-		{"env and file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdEnv = "TEST_UMAMI_SOURCE_VALUE"; c.WebsiteIdFile = configSourceFile(t, "test") }},
+		{"env and file", func(c *Config) {
+			c.WebsiteId = ""
+			c.WebsiteIdEnv = "TEST_UMAMI_SOURCE_VALUE"
+			c.WebsiteIdFile = configSourceFile(t, "test")
+		}},
 		{"missing file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = filepath.Join(t.TempDir(), "missing") }},
 		{"relative file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = "relative.txt" }},
 		{"directory", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = t.TempDir() }},
 		{"empty file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = configSourceFile(t, "\n") }},
-		{"large file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = configSourceFile(t, strings.Repeat("x", maxConfigSourceSize+1)) }},
+		{"large file", func(c *Config) {
+			c.WebsiteId = ""
+			c.WebsiteIdFile = configSourceFile(t, strings.Repeat("x", maxConfigSourceSize+1))
+		}},
 		{"large env", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdEnv = "TEST_UMAMI_SOURCE_TOO_LARGE" }},
 		{"multiline env", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdEnv = "TEST_UMAMI_SOURCE_MULTILINE" }},
 		{"multiline file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = configSourceFile(t, "first\nsecond") }},
 		{"NUL in file", func(c *Config) { c.WebsiteId = ""; c.WebsiteIdFile = configSourceFile(t, "first\x00second") }},
 		{"credentialed URL", func(c *Config) { c.UmamiHost = ""; c.UmamiHostEnv = "TEST_UMAMI_SOURCE_BAD_HOST" }},
-		{"insecure URL", func(c *Config) { c.AllowInsecureHTTP = false; c.UmamiHost = ""; c.UmamiHostEnv = "TEST_UMAMI_SOURCE_HTTP" }},
+		{"insecure URL", func(c *Config) {
+			c.AllowInsecureHTTP = false
+			c.UmamiHost = ""
+			c.UmamiHostEnv = "TEST_UMAMI_SOURCE_HTTP"
+		}},
 		{"invalid digest", func(c *Config) { c.ScriptSHA256Env = "TEST_UMAMI_SOURCE_BAD_DIGEST" }},
 		{"missing optional digest file", func(c *Config) { c.ScriptSHA256File = filepath.Join(t.TempDir(), "missing") }},
 	}
