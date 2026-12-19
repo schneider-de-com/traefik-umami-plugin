@@ -48,13 +48,13 @@ http:
     my-umami-middleware:
       plugin:
         traefik-umami-plugin:
-          umamiHost: "umami:3000"
+          umamiHost: "https://umami.example"
           websiteId: "d4617504-241c-4797-8eab-5939b367b3ad"
           forwardPath: "umami"
           scriptInjection: true
           scriptInjectionMode: "tag"
           autoTrack: true
-          doNotTrack: false
+          doNotTrack: true
           cache: false
           domains:
             - "example.com"
@@ -65,13 +65,13 @@ http:
 ```toml
 [http.middlewares]
   [http.middlewares.umami.plugin.traefik-umami-plugin]
-    umamiHost = "umami:3000"
+    umamiHost = "https://umami.example"
     websiteId = "d4617504-241c-4797-8eab-5939b367b3ad"
     forwardPath = "umami"
     scriptInjection = true
     scriptInjectionMode = "tag"
     autoTrack = true
-    doNotTrack = false
+    doNotTrack = true
     cache = false
     domains = ["example.com"]
     evadeGoogleTagManager = false
@@ -83,7 +83,7 @@ http:
 
 | key         | default | type     | description                                                                    |
 | ----------- | ------- | -------- | ------------------------------------------------------------------------------ |
-| `umamiHost` | -       | `string` | Umami server host, reachable from within traefik (container). eg. `umami:3000` |
+| `umamiHost` | -       | `string` | Umami server host, reachable from within traefik (container). e.g. `https://umami.example` |
 | `websiteId` | -       | `string` | Website ID as configured in umami.                                             |
 
 
@@ -94,7 +94,7 @@ Request forwarding is always enabled.
 
 | key           | default | type     | description                                               |
 | ------------- | ------- | -------- | --------------------------------------------------------- |
-| `forwardPath` | `umami` | `string` | Forwards requests with this URL prefix to the `umamiHost` |
+| `forwardPath` | `_umami` | `string` | Forwards requests with this URL prefix to the `umamiHost` |
 
 Requests with a matching URL are forwarded to the `umamiHost`. The path is preserved.
 
@@ -112,7 +112,7 @@ The [`data-website-id`](https://umami.is/docs/tracker-configuration#data-domains
 | `scriptInjection`       | `true`  | `bool`     | Injects the Umami script tag into the response                                                       |
 | `scriptInjectionMode`   | `tag`   | `string`   | `tag` or `source`. See below                                                                         |
 | `autoTrack`             | `true`  | `bool`     | See original docs [data-auto-track](https://umami.is/docs/tracker-configuration#data-host-url)       |
-| `doNotTrack`            | `false` | `bool`     | See original docs [data-do-not-track](https://umami.is/docs/tracker-configuration#data-do-not-track) |
+| `doNotTrack`            | `true` | `bool`     | See original docs [data-do-not-track](https://umami.is/docs/tracker-configuration#data-do-not-track) |
 | `cache`                 | `false` | `bool`     | See original docs [data-cache](https://umami.is/docs/tracker-configuration#data-cache)               |
 | `domains`               | `[]`    | `[]string` | See original docs [data-domains](https://umami.is/docs/tracker-configuration#data-domains)           |
 | `evadeGoogleTagManager` | `false` | `bool`     | See original docs [Google Tag Manager](https://umami.is/docs/tracker-configuration)                  |
@@ -146,12 +146,12 @@ There are two modes for server side tracking:
 
 ## Optional viewport and SPA event tracking
 
-Use the standard Umami client with a small, same-origin adapter. No application changes or new analytics backend are required. The adapter sends one named event per visited pathname, not per resize, push/replaceState of the same pathname or API request. It captures the current CSS viewport, CSS screen size, device pixel ratio, orientation, dashboard (first path segment) and view (remaining segments). It disables automatic pageviews and server-side tracking in this mode to avoid double counting.
+Use the standard Umami client with a small, same-origin adapter. No application changes or new analytics backend are required. The adapter sends one named view event per visited pathname (and BFCache restore), distinguishes initial, route, reload, back_forward and restore navigation, and sends separate viewport_change and visible_duration events. It captures the CSS viewport, CSS screen size, device pixel ratio, orientation, responsive breakpoint, dashboard (first path segment), view (remaining segments), and canonical dashboard_path. Resize events are debounced (250 ms); visible duration is measured only while the document is visible and emitted on navigation, hide, resize or a one-minute checkpoint. Sum visible_ms on visible_duration events; count only the configured view event for visits. Visible time is not proof of human activity and final events can be lost when a browser is closed. It disables automatic pageviews and server-side tracking in this mode to avoid double counting.
 
 Example middleware options (adapt path prefixes to the actual applications):
 
 ```yaml
-umamiHost: "http://umami:3000"
+umamiHost: "https://umami.example"
 websiteId: "YOUR-UMAMI-WEBSITE-ID"
 scriptInjection: true
 scriptInjectionMode: "tag"
@@ -174,23 +174,44 @@ serverSideTracking: false
 | Option | Default | Description |
 | --- | --- | --- |
 | trackViewport | false | Enable named page/viewport events using the external adapter. Requires tag mode. |
-| trackDeviceId | false | Optional random browser-profile ID stored in localStorage. Not a physical hardware ID. |
+| trackDeviceId | false | Optional random browser-profile ID stored in localStorage for 90 days. Clear site storage to reset. Not a physical hardware ID. |
 | trackingEvent | page_view | Event name (1–50 ASCII letters, numbers, underscores or hyphens). |
-| trackPaths | [] | Allowlist of path prefixes for adapter events (empty means all); matches complete path segments. |
+| trackPaths | [] | Allowlist of path prefixes for adapter and server-side events (empty means all); matches complete path segments. |
 | excludePaths | [] | Paths excluded from injection, server tracking and adapter events. |
 | excludeUserAgents | [] | Case-insensitive request User-Agent substrings to exclude, e.g. synthetic renderers. |
-| trustForwardedFor | false | Trust the first X-Forwarded-For address only with a secured, trusted proxy chain. |
+| trustForwardedFor | false | Trust X-Forwarded-For only from an explicitly trusted proxy peer; requires trustedProxyCIDRs. |
 
-The initial app shell must receive the injection even if the user later navigates to an allowed path without a full reload. Use a single canonical hostname or manually map separate browser IDs for internal/external origins. Private browsing, clearing storage, ad blockers, cached app shells, direct backend access and disabled JavaScript can prevent or change measurements. Browser IDs are optional and pseudonymous.
+The initial app shell must receive the injection even if the user later navigates to an allowed path without a full reload. Use a single canonical hostname; separate origins and browser profiles intentionally have separate pseudonymous IDs. Private browsing, clearing storage, ad blockers, cached app shells, direct backend access and disabled JavaScript can prevent or change measurements. Browser IDs are optional and pseudonymous.
+
+### Analytics fields and reports
+
+The viewport event schema is validated server-side; dashboard_path, dashboard, view, orientation, viewport and breakpoint are derived from the allowed route/dimensions. Breakpoints in CSS pixels: small (<600), medium (600–1023), large (1024–1439), extra_large (1440+). Count the configured view event, group by dashboard_path/device_id/viewport, and use navigation_type to separate reloads. Count viewport_change separately; sum visible_ms from visible_duration. These are custom Umami events, not native pageviews. No device aliases, fingerprinting, idle detection or IP anonymization are implemented.
 
 ## Security and operations
 
-- Exact forwarding paths only: GET script.js / client.js, POST api/send. The endpoint is not a generic proxy. Only Umami event and identify payloads are accepted; client payload website IDs must match the middleware configuration. Client-supplied IP, userAgent, browser, OS, device and timestamp overrides are removed; the request hostname replaces the payload hostname.
+**Migration:** HTTPS is required by default (including hosts specified without a scheme). For an isolated, trusted internal HTTP-only upstream set `allowInsecureHTTP: true` explicitly. Invalid configuration disables tracking without taking the application offline. `doNotTrack` now defaults to true. If `trustForwardedFor` is enabled, configure explicit `trustedProxyCIDRs` and Traefik entryPoint trustedIPs; never trust public client headers. Device identifiers rotate after 90 days; old raw IDs are replaced.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| allowInsecureHTTP | false | Explicitly permit an HTTP Umami upstream on a trusted isolated network. |
+| scriptSHA256 | empty | Optional pinned SHA-256 digest (64 hex characters) of the exact approved tracker response. Both injection modes verify it; tag mode also emits SRI. Update deliberately when Umami changes its tracker. |
+| trustedProxyCIDRs | [] | Direct proxy networks; forwarded IPs are traversed right-to-left to the first untrusted hop. |
+
+For a pinned tracker, obtain and inspect the script from your trusted HTTPS Umami instance, then calculate its digest with `sha256sum script.js`. An unexpected digest returns 502 for the tracker, not the application. No CSP weakening is needed.
+
+Apply Traefik's native RateLimit and InFlightReq on the exact ingestion path before the plugin, not indiscriminately to all Home Assistant routes. The local demo config demonstrates this with a higher-priority ingestion router. Match the same Host and authentication middleware as the application, if applicable. Set the EntryPoint's respondingTimeouts.readTimeout appropriately for the application's uploads. Concurrency and size limits alone do not rate-limit sustained abuse. This endpoint remains telemetry, not authenticated proof of use.
+
+Each active middleware instance logs aggregated accepted, rejected, failed, dropped and injection_skipped counters at most once per five minutes of traffic. No raw payload, ID, or path is logged; a summary requires subsequent activity.
+
+The demo binds only to loopback, uses the file provider instead of the Docker socket, and initializes a non-superuser Umami database role. Copy demo/.env.example to demo/.env, fill each variable with an independent `openssl rand -hex 32` value, then run `docker compose up -d` from demo. Create the website matching the demo website ID before expecting results; change Umami's initial admin password. The demo is for local testing, not production. Images use explicit version tags; resolve to approved image digests for production deployments.
+
+
+- Exact forwarding paths only: GET script.js / client.js, POST api/send. The endpoint is not a generic proxy. Generic mode accepts Umami event and identify payloads; viewport mode accepts only its specific view, resize and duration events with allowed paths and typed fields; client payload website IDs must match the middleware configuration. Client-supplied IP, userAgent, browser, OS, device and timestamp overrides are removed; the request hostname replaces the payload hostname.
 - No application cookies, Authorization, custom credential headers or raw request referrers are forwarded. URL query strings and fragments are removed from analytics payload URLs and referrers. Upstream cookies and redirects are not returned.
 - Upstream HTTP(S) URL is operator-configured; credentials or query/fragment in it are rejected. Redirects are not followed. Analytics requests have a five-second timeout; request/response sizes, concurrent forwarding, HTML buffering, and asynchronous server tracking are bounded per middleware instance. Invalid config and unavailable source-mode script fail open for normal app traffic.
 - Do not weaken the application's CSP. Use tag mode and same-origin assets; strict CSP or unsupported clients may prevent tracking. Configure only the intended site routers and protect against excessive requests with native Traefik rate limiting. Umami ingestion is not an authentication mechanism.
 - Use maintained, patched Traefik and Umami releases; this plugin cannot patch their own vulnerabilities. Server-side tracking is optional, defaults off, and cannot measure viewport or SPA navigation.
 - For HA, preserve existing authentication and API/WebSocket/MCP/OAuth routers; avoid injecting on sensitive endpoints. Exclude synthetic clients using actual configured User-Agent or routing rules, not a guessed physical identity.
-- No third-party Go runtime dependencies. CI runs Go unit/race tests, go vet, govulncheck, JS adapter tests and a Traefik runtime smoke test.
+- No third-party Go runtime dependencies. CI runs Go unit/race tests, go vet, govulncheck, gosec, fuzz tests, secret scanning, JS adapter tests, Traefik runtime smoke tests, actual browser/Umami/PostgreSQL integration and image vulnerability reports, including weekly runs. Container scans report upstream findings for operator review; they do not imply that every upstream image is vulnerability-free.
 
 See upstream [issues #2](https://github.com/1cedsoda/traefik-umami-plugin/issues/2), [#7](https://github.com/1cedsoda/traefik-umami-plugin/issues/7), [#9](https://github.com/1cedsoda/traefik-umami-plugin/issues/9) and [PR #8](https://github.com/1cedsoda/traefik-umami-plugin/pull/8). The fixes also use the request-side identity encoding and response-buffer approach of [m-s-1-3](https://github.com/m-s-1-3/traefik-umami-plugin) and HTML/HTMX request filtering from [akash5474](https://github.com/akash5474/traefik-umami-plugin).
