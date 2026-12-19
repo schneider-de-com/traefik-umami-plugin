@@ -38,7 +38,7 @@ experimental:
 With the plugin installed, you can configure a middleware in a dynamic configuration such as a `config.yml` or docker labels.
 Inside `traefik-umami-plugin` the plugin can be configured.
 
-Only `umamiHost` and `websiteId` are required to get started (each may also be supplied through an external source, see below).
+Only `umamiHost` and `websiteId` are required for manual configuration (each may also be supplied through an external source, see below). Alternatively, use automatic website discovery or creation via an API key.
 The middleware can then be used in a [router](https://doc.traefik.io/traefik/routing/routers/#middlewares_1). Remember to reference the correct [provider namespace](https://doc.traefik.io/traefik/providers/overview/#provider-namespace).
 
 
@@ -142,7 +142,40 @@ secrets:
 
 Each file must contain only one value, be readable by the Traefik process and be a regular file, at most 4 KiB. Operator-managed symlinks are supported. Surrounding whitespace (including a final newline) is trimmed from both external sources. Empty, missing, oversized, unreadable, malformed or conflicting sources disable tracking for that middleware, without interrupting the application; there is no fallback to another source or to an unpinned tracker. Resolved values, environment variable names and file paths are not printed by the plugin's error logger. Configure the files and their parent directories so that untrusted users cannot modify them. Values are resolved once when the middleware is created; recreate/restart Traefik after changing external values, particularly if its environment or a mounted file changes. If a Yaegi v2 mount restriction is configured, allow read access to the secret directory in the plugin settings.
 
-**Security boundary:** The Umami website ID and tracker integrity digest are public browser configuration, not authentication secrets, and still appear in the generated HTML when used for injection. External sources keep them out of checked-in deployment configuration, not out of the browser. The internal Umami host is not injected. The plugin does not accept Umami admin passwords, API keys or upstream URL credentials; never use the website ID field for those. Only trusted deployment administrators may write these plugin settings (including dynamic configuration providers and Docker labels): a writer could otherwise reference arbitrary variables or files accessible to Traefik and expose their contents through the browser-facing fields. Restrict access to configuration providers and mounts; do not make real credentials available to untrusted configuration authors. For actual secrets, file mounts are preferred to environment variables where possible, because container environment variables may be visible through inspection or diagnostics. See [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/).
+**Security boundary:** The Umami website ID and tracker integrity digest are public browser configuration, not authentication secrets, and still appear in the generated HTML when used for injection. External sources keep them out of checked-in deployment configuration, not out of the browser. The internal Umami host is not injected. The plugin does not accept Umami passwords or upstream URL credentials. An API key is accepted only through the dedicated external sources for automatic website resolution below; never use the website ID field for credentials. Only trusted deployment administrators may write these plugin settings (including dynamic configuration providers and Docker labels): a writer could otherwise reference arbitrary variables or files accessible to Traefik and expose their contents through the browser-facing fields. Restrict access to configuration providers and mounts; do not make real credentials available to untrusted configuration authors. For actual secrets, file mounts are preferred to environment variables where possible, because container environment variables may be visible through inspection or diagnostics. See [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/).
+
+## Automatic website discovery and creation
+
+Instead of configuring a website ID, configure the domain explicitly and use a dedicated Umami API key. The plugin looks up the website when Traefik initializes the middleware; if it is missing, creation is optional. This uses the Umami v3 management API (tested against v3.5.1); the normal tracker and collection requests do not use the key.
+
+```yaml
+http:
+  middlewares:
+    umami:
+      plugin:
+        traefik-umami-plugin:
+          umamiHost: https://umami.example
+          websiteDomain: ha.example.com
+          websiteName: Home Assistant
+          umamiApiKeyFile: /run/secrets/umami_api_key
+          createNewWebsites: true
+          trackViewport: true
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `websiteDomain` | empty | Exact hostname, without scheme, port or path. One website per middleware. |
+| `websiteName` | domain | Name for a new website only. Existing names are not changed. |
+| `umamiTeamId` | empty | Optional Umami team UUID. Otherwise use the API-key owner's personal websites. |
+| `umamiApiKeyEnv` | empty | Name of an environment variable containing the Umami API key. |
+| `umamiApiKeyFile` | empty | Absolute path to a mounted secret file containing the API key. |
+| `createNewWebsites` | false | Create a website only if no exact match exists; otherwise lookup only. |
+
+Use exactly one API key source; for an environment variable, replace the file property with `umamiApiKeyEnv: UMAMI_API_KEY` and supply the variable to Traefik. Create the key in Umami under the account's API Keys settings, using a dedicated account with the necessary website or team permissions rather than an administrator key. Mount files read-only, preferably as container secrets. Do not configure `websiteId`, `websiteIdEnv` or `websiteIdFile` alongside automatic resolution.
+
+The management connection always requires HTTPS with a trusted certificate, even if `allowInsecureHTTP` is set. Use an Umami endpoint reachable during Traefik initialization (not a route that depends on the same initializing middleware). The key goes only in the Authorization header of the management requests; redirects are not followed. No administrative API is forwarded to the browser. The existing `scriptSHA256` option remains independent and optional.
+
+The plugin matches the configured domain within the chosen personal/team scope, rejects ambiguous matches, and uses a stable website UUID on creation to avoid duplicates between replicas. Website creation is never triggered by an incoming Host header or browser request. If `domains` is omitted, tracking is restricted to the configured website domain; set `domains` explicitly if you intend to track aliases. No existing website is renamed or deleted. Failed lookup or creation disables tracking but does not interrupt the application. Management calls are bounded to 15 seconds per initialization; recreate the middleware after resolving the error or changing the secret. For a fixed website that does not need discovery, the manual ID mode needs no API key or management access.
 
 ## Request Forwarding
 

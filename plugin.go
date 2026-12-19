@@ -32,6 +32,12 @@ type Config struct {
 	WebsiteId              string   `json:"websiteId"`
 	WebsiteIdEnv           string   `json:"websiteIdEnv"`
 	WebsiteIdFile          string   `json:"websiteIdFile"`
+	WebsiteDomain          string   `json:"websiteDomain"`
+	WebsiteName            string   `json:"websiteName"`
+	UmamiTeamId            string   `json:"umamiTeamId"`
+	UmamiApiKeyEnv         string   `json:"umamiApiKeyEnv"`
+	UmamiApiKeyFile        string   `json:"umamiApiKeyFile"`
+	CreateNewWebsites      bool     `json:"createNewWebsites"`
 	AutoTrack              bool     `json:"autoTrack"`
 	DoNotTrack             bool     `json:"doNotTrack"`
 	Cache                  bool     `json:"cache"`
@@ -120,6 +126,16 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 		return h, nil
 	}
 
+	if h.config.WebsiteDomain != "" {
+		websiteId, err := resolveWebsite(ctx, &h.config)
+		if err != nil {
+			h.log(err.Error())
+			h.configIsValid = false
+			return h, nil
+		}
+		h.config.WebsiteId = websiteId
+	}
+
 	var err error
 	h.scriptHtml, err = buildUmamiScript(&h.config)
 	if err != nil {
@@ -144,8 +160,8 @@ var eventPattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,49}$`)
 
 func validateConfig(config *Config) error {
 	config.ForwardPath = strings.Trim(config.ForwardPath, "/")
-	if !forwardPathPattern.MatchString(config.ForwardPath) || config.WebsiteId == "" {
-		return fmt.Errorf("invalid forwardPath or missing websiteId")
+	if !forwardPathPattern.MatchString(config.ForwardPath) {
+		return fmt.Errorf("invalid forwardPath")
 	}
 	if !strings.Contains(config.UmamiHost, "://") {
 		config.UmamiHost = "https://" + config.UmamiHost
@@ -200,7 +216,7 @@ func validateConfig(config *Config) error {
 	if config.TrackViewport && (config.ScriptInjectionMode != SIModeTag || config.EvadeGoogleTagManager) {
 		return fmt.Errorf("trackViewport requires tag injection without evadeGoogleTagManager")
 	}
-	return nil
+	return validateWebsiteConfig(config)
 }
 
 // pathMatches uses segment boundaries, not substring matching.
