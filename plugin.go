@@ -67,14 +67,14 @@ const (
 
 // PluginHandler a PluginHandler plugin.
 type PluginHandler struct {
-	next          http.Handler
-	name          string
-	config        Config
-	configIsValid bool
-	scriptHtml    string
-	LogHandler    *log.Logger
-	trackingSlots chan struct{}
-	forwardSlots  chan struct{}
+	next           http.Handler
+	name           string
+	config         Config
+	configIsValid  bool
+	scriptHtml     string
+	LogHandler     *log.Logger
+	trackingSlots  chan struct{}
+	forwardSlots   chan struct{}
 	injectionSlots chan struct{}
 }
 
