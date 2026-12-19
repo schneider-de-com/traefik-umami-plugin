@@ -11,6 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 calls = []
+tracker_script = b'window.umami={track:function(){}};'
 
 class Backend(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -24,7 +25,7 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         calls.append((self.path, self.headers.get("Accept-Encoding")))
         if self.path == "/script.js":
-            self.reply(b"window.umami={track:function(){}};", "application/javascript")
+            self.reply(tracker_script, "application/javascript")
         elif self.path == "/ws":
             key = self.headers["Sec-WebSocket-Key"]
             accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -89,12 +90,17 @@ try:
     else:
         raise AssertionError("Traefik did not start or did not inject the script")
     assert b"/_umami/client.js" in body, body
+    assert b"integrity='sha256-" in body, body
     assert ("/", "identity") in calls, calls
     assert request("GET", "/api", {"Accept": "application/json"})[2] == b"{}"
     assert request("POST", "/form", {"Accept": "text/html"}, b"test")[2] == b"{}"
     assert sum(path == "/form" for path, _ in calls) == 1, calls
     assert request("GET", "/_umami/client.js")[0] == 200
     assert request("GET", "/_umami/script.js")[0] == 200
+    tracker_script = b"/* changed tracker */"
+    assert request("GET", "/_umami/script.js")[0] == 502
+    assert request("GET", "/", {"Accept": "text/html"})[0] == 200
+    tracker_script = b'window.umami={track:function(){}};'
     event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view", "data": {"viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
     assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward", "Content-Type": "application/json"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
@@ -115,7 +121,7 @@ try:
                 break
             frame += part
         assert frame == b"\x81\x02ok", frame
-    print("Traefik runtime smoke test passed (HTML/API/POST/analytics/SSE/WebSocket)")
+    print("Traefik runtime smoke test passed (HTML/API/POST/analytics/SRI/tampered tracker/SSE/WebSocket)")
 finally:
     subprocess.run(["docker", "logs", "--tail", "100", container], check=False)
     subprocess.run(["docker", "rm", "-f", container], check=False)

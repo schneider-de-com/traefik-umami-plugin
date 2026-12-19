@@ -92,11 +92,15 @@ try:
         browser.close()
 
     wait_until(lambda: int(sql("SELECT count(*) FROM website_event WHERE event_name='page_view'")) >= 3, 30)
+    assert int(sql("SELECT count(*) FROM website_event WHERE event_name='page_view'")) == 3
+    assert int(sql("SELECT count(*) FROM website_event WHERE event_type=1")) == 0
     assert int(sql("SELECT count(*) FROM website_event WHERE event_name='viewport_change'")) == 1
     assert int(sql("SELECT count(*) FROM website_event WHERE event_name='visible_duration'")) >= 1
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='breakpoint' AND string_value='large'")) >= 1
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='navigation_type' AND string_value='route'")) >= 1
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='device_id' AND string_value IS NOT NULL")) >= 1
+    assert int(sql("SELECT count(*) FROM event_data WHERE data_key='dashboard_path' AND string_value='/dashboard/next'")) >= 1
+    assert int(sql("SELECT count(*) FROM event_data WHERE data_key='visible_ms' AND number_value>0")) >= 1
     assert int(sql("SELECT count(*) FROM website_event WHERE url_query LIKE '%private-test-value%'")) == 0
     assert sql("SELECT rolsuper FROM pg_roles WHERE rolname='umami'") == "f"
     print("Real browser, Traefik, Umami and database analytics verified.")
