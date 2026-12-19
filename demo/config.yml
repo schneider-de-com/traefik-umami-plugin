@@ -28,6 +28,7 @@ http:
           websiteId: "798edb2f-b009-497b-bf5b-f3d7c6c8dc05"
           trackViewport: true
           trackDeviceId: true
+          excludePaths: [/auth, /api]
   services:
     example:
       loadBalancer:

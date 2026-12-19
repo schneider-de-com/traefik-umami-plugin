@@ -8,9 +8,10 @@ function boot(options = {}) {
   const events = [], frames = [], listeners = {}, storage = options.storage || new Map();
   let clock = 0, timeout, interval;
   const location = { pathname: '/dashboard/home' };
+  let uuid = options.uuid || 'random-profile';
   const window = {
     innerWidth: 402, innerHeight: 874, screen: {width: 430, height: 932},
-    devicePixelRatio: 3, crypto: {randomUUID: () => options.uuid || 'random-profile'},
+    devicePixelRatio: 3, crypto: {randomUUID: () => uuid},
     umami: {track: cb => events.push(cb({url: '/?secret', referrer: '/?secret', title: 'secret title'}))},
     requestAnimationFrame: fn => frames.push(fn),
     performance: {now: () => clock, getEntriesByType: () => [{type: options.nav || "navigate"}]},
@@ -31,7 +32,7 @@ function boot(options = {}) {
   vm.runInNewContext(source, ctx);
   const flush = () => { while(frames.length) frames.shift()(); };
   flush();
-  return {events, history, location, listeners, window, flush, ctx, storage, advance: ms => { clock += ms; }, tick: () => interval(), settle: () => { if(timeout) timeout(); }, loadTracker: () => { window.umami = tracker; trackerLoad(); flush(); }};
+  return {events, history, location, listeners, window, flush, ctx, storage, advance: ms => { clock += ms; }, nextUUID: value => { uuid = value; }, tick: () => interval(), settle: () => { if(timeout) timeout(); }, loadTracker: () => { window.umami = tracker; trackerLoad(); flush(); }};
 }
 
 test('initial view, SPA navigation, deduplication, exclusion and back', () => {
@@ -120,4 +121,15 @@ test('expired ID is rotated and clearing storage resets it', () => {
   const storage = new Map([['traefik-umami:/_umami/client.js', JSON.stringify({id:'old',expires:1})]]);
   const b = boot({storage, uuid:'new'});
   assert.equal(b.events[0].id, 'new');
+});
+
+test('always-open kiosk rotates expired and cleared device IDs on next event', () => {
+  const b = boot();
+  const key = 'traefik-umami:/_umami/client.js';
+  b.storage.set(key, JSON.stringify({id:'old',expires:1}));
+  b.nextUUID('rotated'); b.advance(1000); b.tick();
+  assert.equal(b.events.at(-1).id, 'rotated');
+  b.storage.delete(key); b.nextUUID('cleared');
+  b.history.pushState(null, '', '/dashboard/next'); b.flush();
+  assert.equal(b.events.at(-1).id, 'cleared');
 });

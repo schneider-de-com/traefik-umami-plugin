@@ -96,7 +96,7 @@ try:
     assert request("GET", "/_umami/client.js")[0] == 200
     assert request("GET", "/_umami/script.js")[0] == 200
     event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view", "data": {"viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
-    assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward"}, event)[0] == 200
+    assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward", "Content-Type": "application/json"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
     assert request("GET", "/stream", {"Accept": "text/event-stream"})[2] == b"data: x\n\n"
     with socket.create_connection(("127.0.0.1", 18080), timeout=5) as ws:

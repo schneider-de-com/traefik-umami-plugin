@@ -73,6 +73,22 @@ try:
             page.evaluate("history.pushState({}, '', '/dashboard/another')")
         assert duration.value.ok, duration.value.status
         page.wait_for_timeout(500)
+        # Rejected route and native rate limiter, with no custom attack tooling.
+        page.wait_for_timeout(2200)
+        statuses = page.evaluate("""async () => {
+          const body = JSON.stringify({type:'event',payload:{
+            website:'798edb2f-b009-497b-bf5b-f3d7c6c8dc05',name:'page_view',
+            url:'/auth/private',data:{viewport_width:800,viewport_height:600,navigation_type:'initial'}
+          }});
+          const send = async () => (await fetch('/umami/api/send', {
+            method:'POST',headers:{'Content-Type':'application/json'},body
+          })).status;
+          const first = await send();
+          return [first, ...await Promise.all(Array.from({length:20}, send))];
+        }""")
+        assert statuses[0] == 400, statuses
+        assert 429 in statuses, statuses
+        assert set(statuses) <= {400, 429}, statuses
         browser.close()
 
     wait_until(lambda: int(sql("SELECT count(*) FROM website_event WHERE event_name='page_view'")) >= 3, 30)

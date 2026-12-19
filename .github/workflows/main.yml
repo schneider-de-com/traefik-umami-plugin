@@ -74,5 +74,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/trivy-cache"
           for image in traefik:v3.8.3 ghcr.io/umami-software/umami:3.5.1 postgres:16.16-alpine python:3.14.11-alpine; do
+            docker buildx imagetools inspect "$image" | sed -n '1,5p'
             docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" aquasec/trivy:0.77.0 image --image-src remote --scanners vuln --severity HIGH,CRITICAL --exit-code 0 "$image"
           done

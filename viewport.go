@@ -14,23 +14,23 @@ const viewportScript = `
     if (!window.umami || typeof window.umami.track !== 'function') return;
     var paths = JSON.parse(script.dataset.paths || '[]') || [];
     var excluded = JSON.parse(script.dataset.excluded || '[]') || [];
-    var id = '';
-    if (script.dataset.device === 'true') {
+    function profileID() {
+      if (script.dataset.device !== 'true') return '';
       try {
         var key = 'traefik-umami:' + script.getAttribute('src');
         var epoch = Date.now();
         var saved;
         try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch (ignored) {}
-        if (saved && typeof saved.id === 'string' && saved.expires > epoch) id = saved.id;
-        if (!id && window.crypto && typeof window.crypto.randomUUID === 'function') {
-          id = window.crypto.randomUUID();
+        if (saved && typeof saved.id === 'string' && saved.expires > epoch) return saved.id;
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+          var id = window.crypto.randomUUID();
           localStorage.setItem(key, JSON.stringify({id: id, expires: epoch + 90 * 86400000}));
+          return id;
         }
       } catch (error) {
         // Unavailable storage must not break analytics.
-        try { localStorage.removeItem(key); } catch (ignored) {}
-        id = '';
       }
+      return '';
     }
 
     function matches(path, prefixes) {
@@ -40,6 +40,7 @@ const viewportScript = `
       });
     }
     function allowed(path) {
+      try { path = decodeURIComponent(path); } catch (error) { return false; }
       return (!paths.length || matches(path, paths)) && !matches(path, excluded);
     }
     function measure(path) {
@@ -58,6 +59,7 @@ const viewportScript = `
       };
     }
     function emit(name, path, data) {
+      var id = profileID();
       if (id) data.device_id = id;
       try {
         var result = window.umami.track(function (props) {

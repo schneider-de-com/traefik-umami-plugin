@@ -175,7 +175,7 @@ serverSideTracking: false
 | --- | --- | --- |
 | trackViewport | false | Enable named page/viewport events using the external adapter. Requires tag mode. |
 | trackDeviceId | false | Optional random browser-profile ID stored in localStorage for 90 days. Clear site storage to reset. Not a physical hardware ID. |
-| trackingEvent | page_view | Event name (1–50 ASCII letters, numbers, underscores or hyphens). |
+| trackingEvent | page_view | Event name (1–50 ASCII letters, numbers, underscores or hyphens; cannot start with a hyphen or use the reserved viewport_change/visible_duration names). |
 | trackPaths | [] | Allowlist of path prefixes for adapter and server-side events (empty means all); matches complete path segments. |
 | excludePaths | [] | Paths excluded from injection, server tracking and adapter events. |
 | excludeUserAgents | [] | Case-insensitive request User-Agent substrings to exclude, e.g. synthetic renderers. |
@@ -189,7 +189,7 @@ The viewport event schema is validated server-side; dashboard_path, dashboard, v
 
 ## Security and operations
 
-**Migration:** HTTPS is required by default (including hosts specified without a scheme). For an isolated, trusted internal HTTP-only upstream set `allowInsecureHTTP: true` explicitly. Invalid configuration disables tracking without taking the application offline. `doNotTrack` now defaults to true. If `trustForwardedFor` is enabled, configure explicit `trustedProxyCIDRs` and Traefik entryPoint trustedIPs; never trust public client headers. Device identifiers rotate after 90 days; old raw IDs are replaced.
+**Migration:** HTTPS is required by default (including hosts specified without a scheme). For an isolated, trusted internal HTTP-only upstream set `allowInsecureHTTP: true` explicitly. Invalid configuration disables tracking without taking the application offline. `doNotTrack` now defaults to true. If `trustForwardedFor` is enabled, configure explicit `trustedProxyCIDRs` and Traefik entryPoint trustedIPs; never trust public client headers. Device identifiers rotate on the next event after 90 days; clearing site storage resets them on the next event. Old raw IDs are replaced.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ For a pinned tracker, obtain and inspect the script from your trusted HTTPS Umam
 
 Apply Traefik's native RateLimit and InFlightReq on the exact ingestion path before the plugin, not indiscriminately to all Home Assistant routes. The local demo config demonstrates this with a higher-priority ingestion router. Match the same Host and authentication middleware as the application, if applicable. Set the EntryPoint's respondingTimeouts.readTimeout appropriately for the application's uploads. Concurrency and size limits alone do not rate-limit sustained abuse. This endpoint remains telemetry, not authenticated proof of use.
 
-Each active middleware instance logs aggregated accepted, rejected, failed, dropped and injection_skipped counters at most once per five minutes of traffic. No raw payload, ID, or path is logged; a summary requires subsequent activity.
+Each active middleware instance logs aggregated accepted, rejected, failed, dropped and injection_skipped and script_failed counters at most once per five minutes of traffic. No raw payload, ID, or path is logged; a summary requires subsequent activity. Requests dropped by native Traefik middleware before the plugin are visible in Traefik access logs/metrics, not these counters. The HTML injection uses conservative tag/context checks rather than a full HTML parser and intentionally skips ambiguous documents.
 
 The demo binds only to loopback, uses the file provider instead of the Docker socket, and initializes a non-superuser Umami database role. Copy demo/.env.example to demo/.env, fill each variable with an independent `openssl rand -hex 32` value, then run `docker compose up -d` from demo. Create the website matching the demo website ID before expecting results; change Umami's initial admin password. The demo is for local testing, not production. Images use explicit version tags; resolve to approved image digests for production deployments.
 

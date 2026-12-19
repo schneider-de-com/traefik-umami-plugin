@@ -23,34 +23,37 @@ func writeClientIP(dst http.Header, req *http.Request, config *Config) {
 	if err != nil {
 		ip = req.RemoteAddr
 	}
- if config.TrustForwardedFor && trustedProxy(ip, config.TrustedProxyCIDRs) {
-  // Traverse from the connected peer towards the client, stopping at
-  // the first untrusted hop. Never trust an arbitrary leftmost value.
-  chain := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")
-  for i := len(chain)-1; i >= 0; i-- {
-   candidate := strings.TrimSpace(chain[i])
-   if net.ParseIP(candidate) == nil {
-    break
-   }
-   ip = candidate
-   if !trustedProxy(ip, config.TrustedProxyCIDRs) {
-    break
-   }
-  }
- }
+	if config.TrustForwardedFor && trustedProxy(ip, config.TrustedProxyCIDRs) {
+		// Traverse from the connected peer towards the client, stopping at
+		// the first untrusted hop. Never trust an arbitrary leftmost value.
+		chain := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")
+		for i := len(chain) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(chain[i])
+			if net.ParseIP(candidate) == nil {
+				break
+			}
+			ip = candidate
+			if !trustedProxy(ip, config.TrustedProxyCIDRs) {
+				break
+			}
+		}
+	}
 	if net.ParseIP(ip) != nil {
 		dst.Set("X-Forwarded-For", ip)
 		dst.Set("X-Umami-Client-IP", ip)
 	}
 }
 
-
 func trustedProxy(ip string, cidrs []string) bool {
- parsed := net.ParseIP(ip)
- if parsed == nil { return false }
- for _, cidr := range cidrs {
-  _, network, err := net.ParseCIDR(cidr)
-  if err == nil && network.Contains(parsed) { return true }
- }
- return false
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	for _, cidr := range cidrs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err == nil && network.Contains(parsed) {
+			return true
+		}
+	}
+	return false
 }

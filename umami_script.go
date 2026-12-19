@@ -1,11 +1,11 @@
 package traefik_umami_plugin
 
 import (
+	"bytes"
 	"context"
- "bytes"
- "crypto/sha256"
- "encoding/hex"
- "encoding/base64"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -20,24 +20,59 @@ var insertBeforeRegex = regexp.MustCompile(`(?i)</body\s*>[[:space:]]*(</html\s*
 // Insert without modifying the original buffer (also used to detect changes).
 func regexReplaceSingle(body []byte, match *regexp.Regexp, replace string) []byte {
 	rx := match.FindIndex(body)
- if rx == nil || replace == "" {
-  return body
- }
- // Be conservative: never inject into an unclosed raw-text element,
- // comment or template. Unusual documents are passed through unchanged.
- prefix := bytes.ToLower(body[:rx[0]])
- if bytes.LastIndex(prefix, []byte("<!--")) > bytes.LastIndex(prefix, []byte("-->")) {
-  return body
- }
- for _, tag := range []string{"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext", "template", "svg", "math"} {
-  if bytes.LastIndex(prefix, []byte("<"+tag)) > bytes.LastIndex(prefix, []byte("</"+tag)) {
-   return body
-  }
- }
+	if rx == nil || replace == "" {
+		return body
+	}
+	// Be conservative: never inject into an unclosed raw-text element,
+	// comment or template. Unusual documents are passed through unchanged.
+	prefix := bytes.ToLower(body[:rx[0]])
+	// A closing body token inside an unfinished tag/attribute is not markup.
+	if start := bytes.LastIndexByte(prefix, '<'); start >= 0 {
+		var quote byte
+		closed := false
+		for _, c := range prefix[start+1:] {
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+			} else if c == '\'' || c == '"' {
+				quote = c
+			} else if c == '>' {
+				closed = true
+				break
+			}
+		}
+		if !closed {
+			return body
+		}
+	}
+	if bytes.LastIndex(prefix, []byte("<!--")) > bytes.LastIndex(prefix, []byte("-->")) {
+		return body
+	}
+	for _, tag := range []string{"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext", "template", "svg", "math"} {
+		if lastHTMLTag(prefix, "<"+tag) > lastHTMLTag(prefix, "</"+tag) || (tag == "plaintext" && lastHTMLTag(prefix, "<"+tag) >= 0) {
+			return body
+		}
+	}
 	result := make([]byte, 0, len(body)+len(replace))
 	result = append(result, body[:rx[0]]...)
 	result = append(result, replace...)
 	return append(result, body[rx[0]:]...)
+}
+
+// A raw-text closing tag must have a tag-name boundary.
+func lastHTMLTag(body []byte, tag string) int {
+	for {
+		i := bytes.LastIndex(body, []byte(tag))
+		if i < 0 {
+			return -1
+		}
+		end := i + len(tag)
+		if end == len(body) || strings.ContainsRune(" \t\r\n\f/>", rune(body[end])) {
+			return i
+		}
+		body = body[:i]
+	}
 }
 
 func buildUmamiScript(config *Config) (string, error) {
@@ -74,7 +109,9 @@ func buildUmamiScriptWithEvade(config *Config, scriptJs, src string) string {
 	code += "el.setAttribute('data-host-url'," + jsString("/"+config.ForwardPath) + ");"
 	if config.ScriptInjectionMode == SIModeTag {
 		code += "el.src=" + jsString(src) + ";"
-  if config.ScriptSHA256 != "" { code += "el.integrity=" + jsString(scriptIntegrity(config)) + ";" }
+		if config.ScriptSHA256 != "" {
+			code += "el.integrity=" + jsString(scriptIntegrity(config)) + ";"
+		}
 	} else {
 		code += "el.textContent=" + jsString(scriptJs) + ";"
 	}
@@ -94,7 +131,9 @@ func buildUmamiScriptWithoutEvade(config *Config, scriptJs, src string) string {
 	tag += fmt.Sprintf(" data-host-url='%s'", html.EscapeString("/"+config.ForwardPath))
 	if config.ScriptInjectionMode == SIModeTag {
 		tag += fmt.Sprintf(" src='%s'", html.EscapeString(src))
-  if config.ScriptSHA256 != "" { tag += fmt.Sprintf(" integrity='%s'", scriptIntegrity(config)) }
+		if config.ScriptSHA256 != "" {
+			tag += fmt.Sprintf(" integrity='%s'", scriptIntegrity(config))
+		}
 	}
 	tag += fmt.Sprintf(" data-website-id='%s'", html.EscapeString(config.WebsiteId))
 	tag += fmt.Sprintf(" data-auto-track='%t'", config.AutoTrack && !config.TrackViewport)
@@ -138,23 +177,21 @@ func downloadScript(config *Config, ctx context.Context) (string, error) {
 		return "", fmt.Errorf("could not read Umami script")
 	}
 	if !validScriptDigest(body, config) {
-  return "", fmt.Errorf("Umami script integrity check failed")
- }
- return string(body), nil
+		return "", fmt.Errorf("Umami script integrity check failed")
+	}
+	return string(body), nil
 }
-
 
 // Optional operator-pinned digest protects both tag and inline modes.
 func validScriptDigest(body []byte, config *Config) bool {
- if config.ScriptSHA256 == "" {
-  return true
- }
- sum := sha256.Sum256(body)
- return hex.EncodeToString(sum[:]) == config.ScriptSHA256
+	if config.ScriptSHA256 == "" {
+		return true
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]) == config.ScriptSHA256
 }
 
-
 func scriptIntegrity(config *Config) string {
- digest, _ := hex.DecodeString(config.ScriptSHA256)
- return "sha256-" + base64.StdEncoding.EncodeToString(digest)
+	digest, _ := hex.DecodeString(config.ScriptSHA256)
+	return "sha256-" + base64.StdEncoding.EncodeToString(digest)
 }
