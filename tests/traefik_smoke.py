@@ -105,10 +105,15 @@ try:
     assert request("GET", "/_umami/script.js")[0] == 502
     assert request("GET", "/", {"Accept": "text/html"})[0] == 200
     tracker_script = b'window.umami={track:function(){}};'
-    event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view", "data": {"viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
+    event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test?token=private-test-value", "hostname": "forged.test", "name": "dashboard_view", "data": {"dashboard": "forged", "viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
     assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward", "Content-Type": "application/json"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
-    assert received_events[-1]["payload"]["data"]["dashboard_path"] == "/test", received_events
+    assert received_events[-1]["payload"]["data"].get("dashboard_path") == "/test", received_events
+    assert received_events[-1]["payload"]["data"].get("viewport") == "800x600", received_events
+    assert received_events[-1]["payload"]["data"].get("breakpoint") == "medium", received_events
+    assert received_events[-1]["payload"].get("hostname") == "127.0.0.1", received_events
+    assert received_events[-1]["payload"].get("url") == "/test", received_events
+    assert received_events[-1]["payload"]["data"].get("dashboard") == "test", received_events
     assert request("GET", "/stream", {"Accept": "text/event-stream"})[2] == b"data: x\n\n"
     with socket.create_connection(("127.0.0.1", 18080), timeout=5) as ws:
         key = base64.b64encode(secrets.token_bytes(16))

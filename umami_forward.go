@@ -64,6 +64,12 @@ func cleanURL(value string) string {
 	return u.String()
 }
 
+// Assign marshaled values separately for compatibility with the Traefik interpreter.
+func jsonField(value interface{}) json.RawMessage {
+	encoded, _ := json.Marshal(value)
+	return encoded
+}
+
 // Validate the payload against this middleware's website and drop URL secrets.
 // Preserve Umami's other documented payload fields, including custom event data.
 func cleanTrackingBody(body []byte, config *Config, hostname string) ([]byte, error) {
@@ -86,7 +92,7 @@ func cleanTrackingBody(body []byte, config *Config, hostname string) ([]byte, er
 		delete(envelope.Payload, name)
 	}
 	if hostname != "" {
-		envelope.Payload["hostname"], _ = json.Marshal(parseDomainFromHost(hostname))
+		envelope.Payload["hostname"] = jsonField(parseDomainFromHost(hostname))
 	}
 	for _, name := range []string{"url", "referrer", "referer"} {
 		if raw, ok := envelope.Payload[name]; ok {
@@ -94,7 +100,7 @@ func cleanTrackingBody(body []byte, config *Config, hostname string) ([]byte, er
 			if err := json.Unmarshal(raw, &value); err != nil {
 				return nil, fmt.Errorf("invalid URL")
 			}
-			envelope.Payload[name], _ = json.Marshal(cleanURL(value))
+			envelope.Payload[name] = jsonField(cleanURL(value))
 		}
 	}
 	if config.TrackViewport {
@@ -350,9 +356,9 @@ func cleanViewportPayload(kind string, payload map[string]json.RawMessage, confi
 	if view == "" {
 		view = "default"
 	}
-	data["dashboard"], _ = json.Marshal(dashboard)
-	data["view"], _ = json.Marshal(view)
-	data["dashboard_path"], _ = json.Marshal(p)
+	data["dashboard"] = jsonField(dashboard)
+	data["view"] = jsonField(view)
+	data["dashboard_path"] = jsonField(p)
 	// Recalculate display group from dimensions to keep reports consistent.
 	var width, height int
 	if json.Unmarshal(data["viewport_width"], &width) != nil || json.Unmarshal(data["viewport_height"], &height) != nil || width < 1 || height < 1 {
@@ -371,9 +377,9 @@ func cleanViewportPayload(kind string, payload map[string]json.RawMessage, confi
 	if width >= height {
 		orientation = "landscape"
 	}
-	data["viewport"], _ = json.Marshal(fmt.Sprintf("%dx%d", width, height))
-	data["breakpoint"], _ = json.Marshal(breakpoint)
-	data["orientation"], _ = json.Marshal(orientation)
+	data["viewport"] = jsonField(fmt.Sprintf("%dx%d", width, height))
+	data["breakpoint"] = jsonField(breakpoint)
+	data["orientation"] = jsonField(orientation)
 	if config.TrackDeviceId {
 		if id, ok := data["device_id"]; ok {
 			payload["id"] = id
@@ -394,6 +400,6 @@ func cleanViewportPayload(kind string, payload map[string]json.RawMessage, confi
 			return fmt.Errorf("invalid event language")
 		}
 	}
-	payload["data"], _ = json.Marshal(data)
+	payload["data"] = jsonField(data)
 	return nil
 }
