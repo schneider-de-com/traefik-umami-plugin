@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -15,7 +17,7 @@ type SendPayload struct {
 	Hostname string                 `json:"hostname"`
 	Language string                 `json:"language"`
 	Url      string                 `json:"url"`
-	Referer  string                 `json:"referer"`
+	Referer  string                 `json:"referrer"`
 	Name     string                 `json:"name"`
 	Data     map[string]interface{} `json:"data"`
 }
@@ -30,8 +32,8 @@ func buildSendPayload(req *http.Request, websiteId string) SendPayload {
 		Website:  websiteId,
 		Hostname: parseDomainFromHost(req.Host),
 		Language: parseAcceptLanguage(req.Header.Get("Accept-Language")),
-		Url:      req.URL.String(),
-		Referer:  req.Referer(),
+		Url:      req.URL.EscapedPath(),
+		Referer:  cleanURL(req.Referer()),
 		Name:     "traefik",
 		Data:     map[string]interface{}{},
 	}
@@ -72,9 +74,8 @@ func buildTrackingRequest(clientReq *http.Request, config *Config) (*http.Reques
 
 	// set headers
 	req.Header.Set("Content-Type", "application/json")
-	copyHeaders(req.Header, clientReq.Header)
-	removeHeaders(req.Header, hopHeaders...)
-	writeXForwardedHeaders(req.Header, clientReq)
+	copyAnalyticsHeaders(req.Header, clientReq.Header)
+	writeClientIP(req.Header, clientReq, config)
 
 	return req, nil
 }
@@ -82,12 +83,13 @@ func buildTrackingRequest(clientReq *http.Request, config *Config) (*http.Reques
 // send the tracking request to umami's /api/send.
 func sendTrackingRequest(trackingReq *http.Request) error {
 	// make request
-	client := &http.Client{}
-	trackingRes, err := client.Do(trackingReq)
+	trackingRes, err := umamiClient.Do(trackingReq)
 	if err != nil {
 		return err
 	}
 
+	defer trackingRes.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(trackingRes.Body, maxForwardResponse))
 	status := trackingRes.StatusCode
 	if status < 200 || status >= 300 {
 		return fmt.Errorf("tracking request failed with status %d", status)
@@ -98,11 +100,10 @@ func sendTrackingRequest(trackingReq *http.Request) error {
 
 // opts the port from the host.
 func parseDomainFromHost(host string) string {
-	// check if the host has a port
-	if strings.Contains(host, ":") {
-		host = strings.Split(host, ":")[0]
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
 	}
-	return host
+	return strings.Trim(host, "[]")
 }
 
 // check if the requested domain is in the list of domains
@@ -113,7 +114,7 @@ func hostnameInDomains(req *http.Request, domains []string) bool {
 	}
 	hostname := parseDomainFromHost(req.Host)
 	for _, domain := range domains {
-		if domain == hostname {
+		if strings.EqualFold(domain, hostname) {
 			return true
 		}
 	}
@@ -122,7 +123,7 @@ func hostnameInDomains(req *http.Request, domains []string) bool {
 
 // check if server side tracking should be done.
 func shouldServerSideTrack(req *http.Request, config *Config, injected bool, h *PluginHandler) bool {
-	if config.ServerSideTracking && hostnameInDomains(req, config.Domains) {
+	if config.ServerSideTracking && !config.TrackViewport && hostnameInDomains(req, config.Domains) {
 		if config.ServerSideTrackingMode == SSTModeNotinjected {
 			return !injected
 		}

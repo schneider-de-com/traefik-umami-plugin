@@ -2,14 +2,14 @@ displayName: Umami Analytics
 type: middleware
 iconPath: .assets/icon.png
 
-import: github.com/1cedsoda/traefik-umami-plugin
+import: github.com/schneider-de-com/traefik-umami-plugin
 
 summary: 'Integrate Umami into any web service. Request forwarding, script injection and server side tracking.'
 
 testData:
   forwardPath: umami
-  umamiHost: ""
-  websiteId: ""
+  umamiHost: "http://localhost:3000"
+  websiteId: "00000000-0000-4000-8000-000000000001"
   autoTrack: true
   doNotTrack: false
   cache: false

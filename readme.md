@@ -17,23 +17,23 @@ Pros:
 - [X] Script Source Injection - Inject the `script.js` as raw JS code
 - [X] Request Forwarding - Forward requests behind `forwardingPath` to th unami server
 - [X] Server Side Tracking - Trigger tracking event from the plugin, No JS needed.
-- [ ] Injection when compressed - [Issue](https://github.com/1cedsoda/traefik-umami-plugin/issues/2), [PR in progress](https://github.com/1cedsoda/traefik-umami-plugin/pull/3)
+- [X] Request uncompressed HTML upstream; unexpected compressed responses pass through unchanged
 
 # Installation
 To [add this plugin to traefik](https://plugins.traefik.io/install) reference this repository as a plugin in the static config.
-The version references a git tag.
+The version references an actual published git tag of this fork. Until a release exists, test with Traefik local plugins (see the demo and CI smoke test).
 
 ```yaml
 experimental:
   plugins:
     traefik-umami-plugin:
-      moduleName: "github.com/1cedsoda/traefik-umami-plugin"
-      version: "v1.0.2" 
+      moduleName: "github.com/schneider-de-com/traefik-umami-plugin"
+      version: "<released-tag>" 
 ```
 ```toml
 [experimental.plugins.traefik-umami-plugin]
-  moduleName = "github.com/1cedsoda/traefik-umami-plugin"
-  version = "v1.0.2"
+  moduleName = "github.com/schneider-de-com/traefik-umami-plugin"
+  version = "<released-tag>"
 ```
 With the plugin installed, you can configure a middleware in a dynamic configuration such as a `config.yml` or docker labels.
 Inside `traefik-umami-plugin` the plugin can be configured.
@@ -103,7 +103,7 @@ Requests with a matching URL are forwarded to the `umamiHost`. The path is prese
 
 ## Script Injection
 
-If `scriptInjection` is enabled (by default) and the response `Content-Type` is `text/html`, the plugin will inject the Umami script tag/source at the end of the response body.
+If script injection is enabled, the plugin modifies only successful, uncompressed HTML document GET responses (Accept: text/html). Streaming (including HTML responses flushed by the upstream proxy), upgrades, non-GET requests, attachments, range requests and responses exceeding 2 MiB pass through unchanged. No injection is attempted when the backend ignores identity encoding. Upstream is called only once.
 
 The [`data-website-id`](https://umami.is/docs/tracker-configuration#data-domains) will be set to the `websiteId`.
 
@@ -143,3 +143,54 @@ The mode `notinjected` is useful if you want to use SST and script injection at 
 There are two modes for server side tracking:
 - `all`: Tracks all requests
 - `notinjected`: Tracks all requests that have not been injected (always if `scriptInjection` is disabled)
+
+## Optional viewport and SPA event tracking
+
+Use the standard Umami client with a small, same-origin adapter. No application changes or new analytics backend are required. The adapter sends one named event per visited pathname, not per resize, push/replaceState of the same pathname or API request. It captures the current CSS viewport, CSS screen size, device pixel ratio, orientation, dashboard (first path segment) and view (remaining segments). It disables automatic pageviews and server-side tracking in this mode to avoid double counting.
+
+Example middleware options (adapt path prefixes to the actual applications):
+
+```yaml
+umamiHost: "http://umami:3000"
+websiteId: "YOUR-UMAMI-WEBSITE-ID"
+scriptInjection: true
+scriptInjectionMode: "tag"
+trackViewport: true
+trackDeviceId: true
+trackingEvent: "dashboard_view"
+doNotTrack: true
+trackPaths:
+  - /dashboard-home
+  - /dashboard-family
+  - /dashboard-technical
+excludePaths:
+  - /api
+  - /auth
+excludeUserAgents:
+  - HeadlessChrome
+serverSideTracking: false
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| trackViewport | false | Enable named page/viewport events using the external adapter. Requires tag mode. |
+| trackDeviceId | false | Optional random browser-profile ID stored in localStorage. Not a physical hardware ID. |
+| trackingEvent | page_view | Event name (1–50 ASCII letters, numbers, underscores or hyphens). |
+| trackPaths | [] | Allowlist of path prefixes for adapter events (empty means all); matches complete path segments. |
+| excludePaths | [] | Paths excluded from injection, server tracking and adapter events. |
+| excludeUserAgents | [] | Case-insensitive request User-Agent substrings to exclude, e.g. synthetic renderers. |
+| trustForwardedFor | false | Trust the first X-Forwarded-For address only with a secured, trusted proxy chain. |
+
+The initial app shell must receive the injection even if the user later navigates to an allowed path without a full reload. Use a single canonical hostname or manually map separate browser IDs for internal/external origins. Private browsing, clearing storage, ad blockers, cached app shells, direct backend access and disabled JavaScript can prevent or change measurements. Browser IDs are optional and pseudonymous.
+
+## Security and operations
+
+- Exact forwarding paths only: GET script.js / client.js, POST api/send. The endpoint is not a generic proxy. Only Umami event and identify payloads are accepted; client payload website IDs must match the middleware configuration. Client-supplied IP, userAgent, browser, OS, device and timestamp overrides are removed; the request hostname replaces the payload hostname.
+- No application cookies, Authorization, custom credential headers or raw request referrers are forwarded. URL query strings and fragments are removed from analytics payload URLs and referrers. Upstream cookies and redirects are not returned.
+- Upstream HTTP(S) URL is operator-configured; credentials or query/fragment in it are rejected. Redirects are not followed. Analytics requests have a five-second timeout; request/response sizes, concurrent forwarding, HTML buffering, and asynchronous server tracking are bounded per middleware instance. Invalid config and unavailable source-mode script fail open for normal app traffic.
+- Do not weaken the application's CSP. Use tag mode and same-origin assets; strict CSP or unsupported clients may prevent tracking. Configure only the intended site routers and protect against excessive requests with native Traefik rate limiting. Umami ingestion is not an authentication mechanism.
+- Use maintained, patched Traefik and Umami releases; this plugin cannot patch their own vulnerabilities. Server-side tracking is optional, defaults off, and cannot measure viewport or SPA navigation.
+- For HA, preserve existing authentication and API/WebSocket/MCP/OAuth routers; avoid injecting on sensitive endpoints. Exclude synthetic clients using actual configured User-Agent or routing rules, not a guessed physical identity.
+- No third-party Go runtime dependencies. CI runs Go unit/race tests, go vet, govulncheck, JS adapter tests and a Traefik runtime smoke test.
+
+See upstream [issues #2](https://github.com/1cedsoda/traefik-umami-plugin/issues/2), [#7](https://github.com/1cedsoda/traefik-umami-plugin/issues/7), [#9](https://github.com/1cedsoda/traefik-umami-plugin/issues/9) and [PR #8](https://github.com/1cedsoda/traefik-umami-plugin/pull/8). The fixes also use the request-side identity encoding and response-buffer approach of [m-s-1-3](https://github.com/m-s-1-3/traefik-umami-plugin) and HTML/HTMX request filtering from [akash5474](https://github.com/akash5474/traefik-umami-plugin).
