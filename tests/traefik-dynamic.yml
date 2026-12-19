@@ -5,17 +5,43 @@ http:
       entryPoints: [web]
       middlewares: [tracker]
       service: backend
+    env-website:
+      rule: "Path(`/env-website`)"
+      entryPoints: [web]
+      priority: 100
+      middlewares: [tracker-env-website]
+      service: backend
+    missing-source:
+      rule: "Path(`/missing-source`)"
+      entryPoints: [web]
+      priority: 100
+      middlewares: [tracker-missing-source]
+      service: backend
   middlewares:
     tracker:
       plugin:
         umami:
-          umamiHost: http://127.0.0.1:18081
+          umamiHostEnv: UMAMI_CI_HOST
           allowInsecureHTTP: true
-          scriptSHA256: "bd5477fb9a42f3627212063be8c195f056380e8c5fb7085acd9dc1a40f07d168"
+          scriptSHA256File: /run/secrets/umami-ci/digest
           trackingEvent: dashboard_view
-          websiteId: ci
+          websiteIdFile: /run/secrets/umami-ci/website
           trackViewport: true
           trackDeviceId: true
+    tracker-env-website:
+      plugin:
+        umami:
+          umamiHostFile: /run/secrets/umami-ci/host
+          allowInsecureHTTP: true
+          scriptSHA256Env: UMAMI_CI_DIGEST
+          websiteIdEnv: UMAMI_CI_WEBSITE
+    tracker-missing-source:
+      plugin:
+        umami:
+          umamiHostEnv: UMAMI_CI_HOST
+          allowInsecureHTTP: true
+          websiteIdEnv: UMAMI_CI_WEBSITE
+          scriptSHA256File: /run/secrets/umami-ci/missing
   services:
     backend:
       loadBalancer:
