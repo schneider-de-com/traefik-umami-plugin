@@ -27,7 +27,7 @@ api:
 experimental:
   localPlugins:
     traefik-umami-plugin:
-      moduleName: "github.com/1cedsoda/traefik-umami-plugin"
+      moduleName: "github.com/schneider-de-com/traefik-umami-plugin"
   plugins:
     rewrite-body:
       moduleName: "github.com/packruler/rewrite-body"

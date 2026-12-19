@@ -2,146 +2,126 @@ package traefik_umami_plugin
 
 import (
 	"context"
-	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"regexp"
 	"strings"
 )
 
-const insertBeforeRegexPattern = `</body>`
+var insertBeforeRegex = regexp.MustCompile(`(?i)</body\s*>`)
 
-var insertBeforeRegex = regexp.MustCompile(insertBeforeRegexPattern)
-
-// injects the umami script into the response head.
-func regexReplaceSingle(bytes []byte, match *regexp.Regexp, replace string) []byte {
-	rx := match.FindIndex(bytes)
-	if len(rx) == 0 {
-		return bytes
+// Insert without modifying the original buffer (also used to detect changes).
+func regexReplaceSingle(body []byte, match *regexp.Regexp, replace string) []byte {
+	rx := match.FindIndex(body)
+	if rx == nil || replace == "" {
+		return body
 	}
-	// insert the script before the head tag
-	return append(bytes[:rx[0]], append([]byte(replace), bytes[rx[0]:]...)...)
+	result := make([]byte, 0, len(body)+len(replace))
+	result = append(result, body[:rx[0]]...)
+	result = append(result, replace...)
+	return append(result, body[rx[0]:]...)
 }
 
-// builds the umami script.
 func buildUmamiScript(config *Config) (string, error) {
-	// check if the script should be injected
-	if config.ScriptInjection == false {
+	if !config.ScriptInjection {
 		return "", nil
 	}
-
-	// download the script
 	var scriptJs string
 	if config.ScriptInjectionMode == SIModeSource {
-		_scriptJs, err := downloadScript(config, context.Background())
+		var err error
+		scriptJs, err = downloadScript(config, context.Background())
 		if err != nil {
 			return "", err
 		}
-		scriptJs = _scriptJs
+		// Raw inline JS must never break out of the script element.
+		if strings.Contains(strings.ToLower(scriptJs), "</script") {
+			return "", fmt.Errorf("unsafe inline script; use tag mode")
+		}
 	}
-
-	// src url
-	var src string
-	if config.ScriptInjectionMode == SIModeTag {
-		src = fmt.Sprintf(`/%s/script.js`, config.ForwardPath)
-	}
-
+	src := "/" + config.ForwardPath + "/script.js"
 	if config.EvadeGoogleTagManager {
 		return buildUmamiScriptWithEvade(config, scriptJs, src), nil
-	} else {
-		return buildUmamiScriptWithoutEvade(config, scriptJs, src), nil
 	}
+	return buildUmamiScriptWithoutEvade(config, scriptJs, src), nil
+}
+
+func jsString(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
 }
 
 func buildUmamiScriptWithEvade(config *Config, scriptJs, src string) string {
-	html := "<script>"
-	html += "(function () {"
-	html += "var el = document.createElement('script');"
-	html += fmt.Sprintf("el.setAttribute('data-host-url', '%s');", config.ForwardPath)
+	// Preserve the existing optional mode; encode all configuration as JS data.
+	code := "<script>(function () {var el = document.createElement('script');"
+	code += "el.setAttribute('data-host-url'," + jsString("/"+config.ForwardPath) + ");"
 	if config.ScriptInjectionMode == SIModeTag {
-		html += fmt.Sprintf("el.setAttribute('src', '%s');", src)
-	} else if config.ScriptInjectionMode == SIModeSource {
-		scriptBase64 := base64.StdEncoding.EncodeToString([]byte(scriptJs))
-		html += "el.setAttribute('type', 'text/javascript');"
-		html += fmt.Sprintf("el.innerHTML = atob('%s');", scriptBase64)
-	}
-	html += fmt.Sprintf("el.setAttribute('data-website-id', '%s');", config.WebsiteId)
-	if config.AutoTrack {
-		html += "el.setAttribute('data-auto-track', 'true');"
+		code += "el.src=" + jsString(src) + ";"
 	} else {
-		html += "el.setAttribute('data-auto-track', 'false');"
+		code += "el.textContent=" + jsString(scriptJs) + ";"
 	}
-	if config.DoNotTrack {
-		html += "el.setAttribute('data-do-not-track', 'true');"
-	}
-	if config.Cache {
-		html += "el.setAttribute('data-cache', 'true');"
-	}
+	code += "el.setAttribute('data-website-id'," + jsString(config.WebsiteId) + ");"
+	code += fmt.Sprintf("el.setAttribute('data-auto-track','%t');", config.AutoTrack)
+	code += fmt.Sprintf("el.setAttribute('data-do-not-track','%t');", config.DoNotTrack)
+	code += fmt.Sprintf("el.setAttribute('data-cache','%t');", config.Cache)
+	code += "el.setAttribute('data-exclude-search','true');el.setAttribute('data-exclude-hash','true');"
 	if len(config.Domains) > 0 {
-		html += fmt.Sprintf("el.setAttribute('data-domains', '%s');", strings.Join(config.Domains, ","))
+		code += "el.setAttribute('data-domains'," + jsString(strings.Join(config.Domains, ",")) + ");"
 	}
-	html += "document.body.appendChild(el);"
-	html += "})();"
-	html += "</script>"
-	return html
+	return code + "document.body.appendChild(el);})();</script>"
 }
 
 func buildUmamiScriptWithoutEvade(config *Config, scriptJs, src string) string {
-	html := "<script"
-	html += " async"
-	html += " defer"
-	html += fmt.Sprintf(" data-host-url='/%s'", config.ForwardPath)
+	tag := "<script defer"
+	if !config.TrackViewport {
+		tag += " async"
+	}
+	tag += fmt.Sprintf(" data-host-url='%s'", html.EscapeString("/"+config.ForwardPath))
 	if config.ScriptInjectionMode == SIModeTag {
-		html += fmt.Sprintf(" src='%s'", src)
+		tag += fmt.Sprintf(" src='%s'", html.EscapeString(src))
 	}
-	html += fmt.Sprintf(" data-website-id='%s'", config.WebsiteId)
-	if config.AutoTrack {
-		html += " data-auto-track='true'"
-	} else {
-		html += " data-auto-track='false'"
-	}
-	if config.DoNotTrack {
-		html += " data-do-not-track='true'"
-	}
-	if config.Cache {
-		html += " data-cache='true'"
-	}
+	tag += fmt.Sprintf(" data-website-id='%s'", html.EscapeString(config.WebsiteId))
+	tag += fmt.Sprintf(" data-auto-track='%t'", config.AutoTrack && !config.TrackViewport)
+	tag += fmt.Sprintf(" data-do-not-track='%t' data-cache='%t'", config.DoNotTrack, config.Cache)
+	tag += " data-exclude-search='true' data-exclude-hash='true'"
 	if len(config.Domains) > 0 {
-		html += fmt.Sprintf(" data-domains='%s'", strings.Join(config.Domains, ","))
+		tag += fmt.Sprintf(" data-domains='%s'", html.EscapeString(strings.Join(config.Domains, ",")))
 	}
-	html += ">"
+	tag += ">"
 	if config.ScriptInjectionMode == SIModeSource {
-		html += scriptJs
+		tag += scriptJs
 	}
-	html += "</script>"
-	return html
+	tag += "</script>"
+	if config.TrackViewport {
+		paths, _ := json.Marshal(config.TrackPaths)
+		excluded, _ := json.Marshal(config.ExcludePaths)
+		tag += fmt.Sprintf("<script defer src='/%s/client.js' data-paths='%s' data-excluded='%s' data-event='%s' data-device='%t' data-dnt='%t'></script>",
+			html.EscapeString(config.ForwardPath), html.EscapeString(string(paths)), html.EscapeString(string(excluded)),
+			html.EscapeString(config.TrackingEvent), config.TrackDeviceId, config.DoNotTrack)
+	}
+	return tag
 }
 
 func downloadScript(config *Config, ctx context.Context) (string, error) {
-	// request
-	url := fmt.Sprintf("%s/script.js", config.UmamiHost)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.UmamiHost+"/script.js", nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "traefik-umami-plugin")
 	req.Header.Set("Accept", "application/javascript")
-	req.Header.Set("Accept-Encoding", "identity")
-
-	// make request
-	client := &http.Client{}
-	res, err := client.Do(req)
+	res, err := umamiClient.Do(req)
 	if err != nil {
 		return "", err
 	}
-
-	// read response
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", err
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || !isJavaScript(res.Header.Get("Content-Type")) {
+		return "", fmt.Errorf("invalid Umami script response")
 	}
-
-	// return the script
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxForwardResponse+1))
+	if err != nil || len(body) > maxForwardResponse {
+		return "", fmt.Errorf("could not read Umami script")
+	}
 	return string(body), nil
 }

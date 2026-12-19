@@ -1,0 +1,20 @@
+http:
+  routers:
+    test:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [web]
+      middlewares: [tracker]
+      service: backend
+  middlewares:
+    tracker:
+      plugin:
+        umami:
+          umamiHost: http://127.0.0.1:18081
+          websiteId: ci
+          trackViewport: true
+          trackDeviceId: true
+  services:
+    backend:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:18081

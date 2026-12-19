@@ -1,0 +1,188 @@
+package traefik_umami_plugin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"sync/atomic"
+)
+
+func testConfig() *Config {
+	config := CreateConfig()
+	config.UmamiHost = "http://localhost:3000"
+	config.WebsiteId = "test-website"
+	return config
+}
+
+func makeHandler(t *testing.T, config *Config, next http.Handler) http.Handler {
+	t.Helper()
+	handler, err := New(context.Background(), next, config, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler
+}
+
+func TestInjectionAndPassThrough(t *testing.T) {
+	tests := []struct {
+		name, method, accept, contentType, encoding, body string
+		status int
+		upgrade, flush, inject bool
+	}{
+		{"html", "GET", "text/html", "text/html; charset=UTF-8", "", "<body>ok</BODY>", 200, false, false, true},
+		{"no closing tag", "GET", "text/html", "text/html", "", "<body>ok", 200, false, false, false},
+		{"json response", "GET", "text/html", "application/json", "", "{}", 200, false, false, false},
+		{"redirect", "GET", "text/html", "text/html", "", "<body>ok</body>", 302, false, false, false},
+		{"error", "GET", "text/html", "text/html", "", "<body>ok</body>", 500, false, false, false},
+		{"compressed", "GET", "text/html", "text/html", "gzip", "<body>ok</body>", 200, false, false, false},
+		{"POST", "POST", "text/html", "text/html", "", "<body>ok</body>", 200, false, false, false},
+		{"websocket", "GET", "text/html", "text/html", "", "<body>ok</body>", 200, true, false, false},
+		{"stream", "GET", "text/html", "text/html", "", "<body>ok</body>", 200, false, true, false},
+		{"API request", "GET", "application/json", "text/html", "", "<body>ok</body>", 200, false, false, false},
+		{"oversize", "GET", "text/html", "text/html", "", strings.Repeat("x", maxHTMLSize+1)+"</body>", 200, false, false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			handler := makeHandler(t, testConfig(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if tc.inject && r.Header.Get("Accept-Encoding") != "identity" {
+					t.Error("upstream encoding not disabled")
+				}
+				w.Header().Set("Content-Type", tc.contentType)
+				w.Header().Set("Content-Length", fmt.Sprint(len(tc.body)))
+				w.Header().Set("ETag", "original")
+				w.Header().Add("Set-Cookie", "a=1")
+				if tc.encoding != "" { w.Header().Set("Content-Encoding", tc.encoding) }
+				w.WriteHeader(tc.status)
+				if tc.flush { w.(http.Flusher).Flush() }
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			req := httptest.NewRequest(tc.method, "http://example.test/", nil)
+			req.Header.Set("Accept", tc.accept)
+			req.Header.Set("Accept-Encoding", "gzip")
+			if tc.upgrade { req.Header.Set("Upgrade", "websocket") }
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if calls != 1 || rr.Code != tc.status {
+				t.Fatalf("calls=%d status=%d", calls, rr.Code)
+			}
+			if req.Header.Get("Accept-Encoding") != "gzip" {
+				t.Error("original request was modified")
+			}
+			if len(rr.Header().Values("Set-Cookie")) != 1 {
+				t.Error("duplicate response header")
+			}
+			if tc.inject {
+				if !strings.Contains(rr.Body.String(), "/_umami/script.js") ||
+					rr.Header().Get("Content-Length") != fmt.Sprint(rr.Body.Len()) ||
+					rr.Header().Get("ETag") != "" {
+					t.Error("injection or response headers incorrect")
+				}
+			} else if rr.Body.String() != tc.body {
+				t.Error("pass-through body changed")
+			}
+		})
+	}
+}
+
+func TestInvalidConfigFailsOpen(t *testing.T) {
+	config := testConfig()
+	config.ForwardPath = "x["
+	handler := makeHandler(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest("GET", "http://example.test/", nil))
+	if rr.Body.String() != "ok" { t.Fatal("application unavailable") }
+}
+
+func TestForwardingSecurity(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		for _, name := range []string{"Cookie", "Authorization", "Referer", "X-Forwarded-Uri", "X-Api-Key"} {
+			if r.Header.Get(name) != "" { t.Errorf("forwarded %s", name) }
+		}
+		if r.Header.Get("X-Umami-Client-IP") == "203.0.113.99" {
+			t.Error("accepted spoofed IP")
+		}
+		if r.URL.Path != "/api/send" { t.Errorf("unexpected path %s", r.URL.Path) }
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "secret") { t.Error("URL query leaked") }
+		if r.Header.Get("Content-Type") != "application/json" { t.Error("content type") }
+		w.Header().Set("Set-Cookie", "injected=1")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	config := testConfig()
+	config.UmamiHost = server.URL
+	handler := makeHandler(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "application")
+	}))
+	payload := `{"type":"event","payload":{"website":"test-website","url":"/view?token=secret#secret","referrer":"https://example.test/?secret","name":"dashboard_view","data":{"viewport":"800x600"}}}`
+	for _, tc := range []struct{method,path,body,origin string; status int}{
+		{"POST","/_umami/api/send",payload,"http://example.test",200},
+		{"GET","/_umami/api/send","","",405},
+		{"POST","/_umami/script.js","","",405},
+		{"POST","/_umami/api/send",payload,"https://other.test",403},
+		{"POST","/_umami/api/send",strings.Repeat("x",maxForwardBody+1),"",413},
+		{"POST","/_umami/api/send",strings.Replace(payload,"test-website","other",1),"",400},
+		{"GET","/prefix/_umami/script.js","","",200},
+		{"GET","/_umami/script.js/extra","","",200},
+	} {
+		req := httptest.NewRequest(tc.method,"http://example.test"+tc.path,strings.NewReader(tc.body))
+		req.Header.Set("Origin",tc.origin)
+		req.Header.Set("Cookie","secret")
+		req.Header.Set("Authorization","Bearer secret")
+		req.Header.Set("Referer","https://example.test/?secret")
+		req.Header.Set("X-Forwarded-Uri","/secret")
+		req.Header.Set("X-Api-Key","secret")
+		req.Header.Set("X-Umami-Client-IP","203.0.113.99")
+		req.Header.Set("X-Forwarded-For","203.0.113.99")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr,req)
+		if rr.Code != tc.status { t.Errorf("%s %s: %d != %d",tc.method,tc.path,rr.Code,tc.status) }
+		if rr.Header().Get("Set-Cookie") != "" { t.Error("analytics cookie leaked") }
+	}
+	if atomic.LoadInt32(&calls) != 1 { t.Fatalf("unexpected analytics requests: %d",atomic.LoadInt32(&calls)) }
+}
+
+func TestScriptAndPrivacy(t *testing.T) {
+	config := testConfig()
+	config.WebsiteId = "'><img src=x>"
+	config.TrackViewport = true
+	config.TrackPaths = []string{"/dashboard"}
+	s, err := buildUmamiScript(config)
+	if err != nil || strings.Contains(s, "<img") ||
+		!strings.Contains(s, "client.js") || !strings.Contains(s, "data-auto-track='false'") {
+		t.Fatal("unsafe or incomplete script tag",err)
+	}
+	data, err := cleanTrackingBody([]byte(`{"type":"event","payload":{"website":"test-website","url":"/a?secret=x","name":"page_view","data":{"a":1}}}`),testConfig())
+	if err != nil || bytes.Contains(data, []byte("secret")) || !json.Valid(data) {
+		t.Fatal("invalid sanitized body",err)
+	}
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var called int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ atomic.StoreInt32(&called, 1) }))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		http.Redirect(w,r,target.URL,302)
+	}))
+	defer server.Close()
+	config := testConfig()
+	config.UmamiHost = server.URL
+	handler := makeHandler(t,config,http.NotFoundHandler())
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr,httptest.NewRequest("GET","http://example.test/_umami/script.js",nil))
+	if atomic.LoadInt32(&called) != 0 || rr.Code != 502 { t.Fatal("redirect escaped configured upstream") }
+}
