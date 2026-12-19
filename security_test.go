@@ -77,7 +77,7 @@ func TestViewportPayloadValidation(t *testing.T) {
 			t.Errorf("%s %s: %v", tc.name, tc.path, err)
 		}
 		if tc.valid && (!json.Valid(got) || strings.Contains(string(got), "sensitive") || strings.Contains(string(got), "spoof") ||
-			!strings.Contains(string(got), `"breakpoint":"medium"`) || !strings.Contains(string(got), `"viewport":"800x600"`)) {
+			!strings.Contains(string(got), `"breakpoint":"medium"`) || !strings.Contains(string(got), `"viewport":"800x600"`) || !strings.Contains(string(got), `"dashboard_path":"`)) {
 			t.Errorf("wrong canonical payload: %s", got)
 		}
 	}
@@ -166,7 +166,7 @@ func TestCanonicalPathAndMetadata(t *testing.T) {
 	}
 	body = []byte(strings.Replace(string(body), "private string", "de-DE", 1))
 	got, err := cleanTrackingBody(body, config, "example.test")
-	if err != nil || strings.Contains(string(got), "old screen") || !strings.Contains(string(got), `"screen":"1920x1080"`) {
+	if err != nil || strings.Contains(string(got), "old screen") || !strings.Contains(string(got), `"screen":"1920x1080"`) || !strings.Contains(string(got), `"dashboard_path":"/dashboard/home"`) {
 		t.Fatalf("inconsistent screen metadata: %s (%v)", got, err)
 	}
 }

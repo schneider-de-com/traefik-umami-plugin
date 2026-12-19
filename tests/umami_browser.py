@@ -99,7 +99,9 @@ try:
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='breakpoint' AND string_value='large'")) >= 1
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='navigation_type' AND string_value='route'")) >= 1
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='device_id' AND string_value IS NOT NULL")) >= 1
-    assert int(sql("SELECT count(*) FROM event_data WHERE data_key='dashboard_path' AND string_value='/dashboard/next'")) >= 1
+    assert int(sql("SELECT count(*) FROM event_data WHERE data_key='dashboard_path' AND string_value='/dashboard/next'")) >= 1, sql(
+        "SELECT w.event_name,w.url_path,d.data_key,d.string_value FROM event_data d JOIN website_event w ON w.event_id=d.website_event_id WHERE d.data_key IN ('dashboard','view','dashboard_path') ORDER BY w.created_at"
+    )
     assert int(sql("SELECT count(*) FROM event_data WHERE data_key='visible_ms' AND number_value>0")) >= 1
     assert int(sql("SELECT count(*) FROM website_event WHERE url_query LIKE '%private-test-value%'")) == 0
     assert sql("SELECT rolsuper FROM pg_roles WHERE rolname='umami'") == "f"

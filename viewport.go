@@ -47,6 +47,7 @@ const viewportScript = `
       var segments = path.split('/').filter(Boolean);
       var width = window.innerWidth, height = window.innerHeight;
       return {
+        dashboard_path: path,
         dashboard: segments[0] || '/',
         view: segments.slice(1).join('/') || 'default',
         viewport: width + 'x' + height,

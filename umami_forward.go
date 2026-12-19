@@ -265,7 +265,7 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 func trackingPath(value string) (string, error) {
 	u, err := url.ParseRequestURI(value)
 	if err != nil || u.IsAbs() || !strings.HasPrefix(value, "/") || u.RawQuery != "" ||
-		u.ForceQuery || u.Fragment != "" || strings.ContainsAny(u.Path, "\\?#") || len(value) > 1024 ||
+		u.ForceQuery || u.Fragment != "" || strings.ContainsAny(u.Path, "\\?#") || len(value) > 500 ||
 		strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") ||
 		strings.Contains(u.Path, "//") || (u.Path != "/" && path.Clean(u.Path) != strings.TrimRight(u.Path, "/")) {
 		return "", fmt.Errorf("invalid tracking path")
@@ -297,9 +297,9 @@ func cleanViewportPayload(kind string, payload map[string]json.RawMessage, confi
 	}
 	for key, raw := range data {
 		switch key {
-		case "dashboard", "view", "viewport", "screen", "orientation", "device_id", "breakpoint", "navigation_type":
+		case "dashboard_path", "dashboard", "view", "viewport", "screen", "orientation", "device_id", "breakpoint", "navigation_type":
 			var value string
-			if json.Unmarshal(raw, &value) != nil || len(value) > 256 {
+			if json.Unmarshal(raw, &value) != nil || len(value) > 500 {
 				return fmt.Errorf("invalid event data")
 			}
 			if (key == "viewport" || key == "screen") && !displayPattern.MatchString(value) {

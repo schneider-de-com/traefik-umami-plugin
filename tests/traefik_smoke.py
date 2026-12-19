@@ -3,6 +3,7 @@ import base64
 import hashlib
 import http.client
 import socket
+import secrets
 import json
 import pathlib
 import subprocess
@@ -11,6 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 calls = []
+received_events = []
 tracker_script = b'window.umami={track:function(){}};'
 
 class Backend(BaseHTTPRequestHandler):
@@ -51,7 +53,9 @@ class Backend(BaseHTTPRequestHandler):
 
     def do_POST(self):
         calls.append((self.path, self.headers.get("Authorization")))
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/api/send":
+            received_events.append(json.loads(data))
         self.reply(b"{}", "application/json")
 
 
@@ -104,9 +108,11 @@ try:
     event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view", "data": {"viewport_width": 800, "viewport_height": 600, "navigation_type": "initial"}}})
     assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward", "Content-Type": "application/json"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
+    assert received_events[-1]["payload"]["data"]["dashboard_path"] == "/test", received_events
     assert request("GET", "/stream", {"Accept": "text/event-stream"})[2] == b"data: x\n\n"
     with socket.create_connection(("127.0.0.1", 18080), timeout=5) as ws:
-        ws.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost:18080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        key = base64.b64encode(secrets.token_bytes(16))
+        ws.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost:18080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n")
         data = b""
         while b"\r\n\r\n" not in data:
             part = ws.recv(4096)
@@ -115,6 +121,8 @@ try:
             data += part
         header, frame = data.split(b"\r\n\r\n", 1)
         assert b"101 " in header, header
+        expected_accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        assert expected_accept in header, header
         while len(frame) < 4:
             part = ws.recv(4096)
             if not part:

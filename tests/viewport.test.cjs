@@ -43,6 +43,7 @@ test('initial view, SPA navigation, deduplication, exclusion and back', () => {
   assert.equal(b.events[0].referrer, '');
   assert.equal(b.events[0].title, '');
   assert.equal(b.events[0].data.viewport, '402x874');
+  assert.equal(b.events[0].data.dashboard_path, '/dashboard/home');
   assert.equal(b.events[0].data.screen, '430x932');
   assert.equal(b.events[0].data.device_id, 'random-profile');
   b.history.replaceState(null, '', '/dashboard/home'); b.flush();
