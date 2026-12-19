@@ -73,7 +73,11 @@ jobs:
       - name: Scan demo images
         run: |
           mkdir -p "$RUNNER_TEMP/trivy-cache"
-          for image in traefik:v3.8.3 ghcr.io/umami-software/umami:3.5.1 postgres:16.16-alpine python:3.14.11-alpine; do
+          # Compose is the source of truth for the demo image pins.
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)" UMAMI_DB_PASSWORD="$(openssl rand -hex 32)"
+          export UMAMI_APP_SECRET="$(openssl rand -hex 32)" UMAMI_TWO_FACTOR_KEY="$(openssl rand -hex 32)"
+          images=$(docker compose -f demo/docker-compose.yml config --images)
+          for image in $images; do
             docker buildx imagetools inspect "$image" | sed -n '1,5p'
-            docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" aquasec/trivy:0.77.0 image --image-src remote --scanners vuln --severity HIGH,CRITICAL --exit-code 0 "$image"
+            docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image --image-src remote --scanners vuln --severity HIGH,CRITICAL --exit-code 0 "$image"
           done

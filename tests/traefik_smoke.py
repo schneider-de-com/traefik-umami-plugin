@@ -62,7 +62,7 @@ config = root / "tests" / "traefik-dynamic.yml"
 args = ["docker", "run", "--rm", "-d", "--name", container, "--network", "host",
         "-v", f"{root}:/plugins-local/src/github.com/schneider-de-com/traefik-umami-plugin:ro",
         "-v", f"{config}:/dynamic.yml:ro",
-        "traefik:v3.8.3", "--entrypoints.web.address=:18080",
+        "traefik:v3.8.3@sha256:06107e29a84b949f5c194b49407c5d09370ebc7e43d4fb1ae2b4652231cf7fb7", "--entrypoints.web.address=:18080",
         "--providers.file.filename=/dynamic.yml",
         "--experimental.localplugins.umami.modulename=github.com/schneider-de-com/traefik-umami-plugin",
         "--log.level=DEBUG"]

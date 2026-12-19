@@ -1,6 +1,6 @@
 services:
   traefik:
-    image: traefik:v3.8.3
+    image: traefik:v3.8.3@sha256:06107e29a84b949f5c194b49407c5d09370ebc7e43d4fb1ae2b4652231cf7fb7
     ports:
       - "127.0.0.1:8081:8081"
     volumes:
@@ -10,7 +10,7 @@ services:
     networks: [frontend]
 
   example:
-    image: python:3.14.11-alpine
+    image: python:3.14.11-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193
     command: ["python", "-m", "http.server", "8080", "--directory", "/site"]
     volumes:
       - ./site:/site:ro
@@ -18,7 +18,7 @@ services:
     read_only: true
 
   umami:
-    image: ghcr.io/umami-software/umami:3.5.1
+    image: ghcr.io/umami-software/umami:3.5.1@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0
     depends_on:
       postgres:
         condition: service_healthy
@@ -31,7 +31,7 @@ services:
     networks: [frontend, database]
 
   postgres:
-    image: postgres:16.16-alpine
+    image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate a random hex password}
       UMAMI_DB_PASSWORD: ${UMAMI_DB_PASSWORD:?Generate a random hex password}
