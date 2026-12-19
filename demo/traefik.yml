@@ -1,34 +1,16 @@
 log:
   level: INFO
-
-# accessLog: {}
-
 providers:
-  docker:
-    endpoint: "unix:///var/run/docker.sock"
-    exposedByDefault: false
-    network: traefik-umami-plugin
-    watch: true
   file:
-    directory: /config
+    filename: /config/config.yml
     watch: true
-
 entryPoints:
-  "traefik": # traefik dashboard
-    address: ":8080"
-  "whoami": # http
+  web:
     address: ":8081"
-  "umami": # umami dashboard
-    address: ":3000"
-
-api:
-  dashboard: true
-
+    transport:
+      respondingTimeouts:
+        readTimeout: 15s
 experimental:
   localPlugins:
     traefik-umami-plugin:
-      moduleName: "github.com/schneider-de-com/traefik-umami-plugin"
-  plugins:
-    rewrite-body:
-      moduleName: "github.com/packruler/rewrite-body"
-      version: "v1.2.0" 
+      moduleName: github.com/schneider-de-com/traefik-umami-plugin

@@ -1,32 +1,35 @@
 http:
+  routers:
+    analytics:
+      rule: "Path(`/umami/api/send`)"
+      entryPoints: [web]
+      priority: 100
+      middlewares: [analytics-rate, analytics-concurrency, umami]
+      service: example
+    example:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [web]
+      middlewares: [umami]
+      service: example
   middlewares:
+    analytics-rate:
+      rateLimit:
+        average: 5
+        burst: 10
+    analytics-concurrency:
+      inFlightReq:
+        amount: 16
     umami:
       plugin:
         traefik-umami-plugin:
           forwardPath: umami
           umamiHost: http://umami:3000
+          allowInsecureHTTP: true # local demo network only
           websiteId: "798edb2f-b009-497b-bf5b-f3d7c6c8dc05"
-
-    plain-to-html-body:
-      plugin:
-        rewrite-body:
-          lastModified: true
-          rewrites:
-            - regex: \n
-              replacement: "$1<br>"
-            - regex: ([\S\s]*)
-              replacement: "<!DOCTYPE html><html><head></head><body>$1</body></html>"
-          monitor:
-            types:
-              - text/plain
-
-    plain-to-html-header:
-      headers:
-        customResponseHeaders:
-          Content-Type: "text/html"
-          
-    plain-to-html:
-      chain:
-        middlewares:
-          - plain-to-html-body
-          - plain-to-html-header
+          trackViewport: true
+          trackDeviceId: true
+  services:
+    example:
+      loadBalancer:
+        servers:
+          - url: http://example:8080

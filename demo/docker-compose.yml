@@ -1,73 +1,54 @@
-# traefik
-
-version: "3.3"
 services:
   traefik:
     image: traefik:v3.8.3
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.traefik.service=api@internal"
-      - "traefik.http.routers.traefik.rule=Host(`localhost`)"
-      - "traefik.http.routers.traefik.entrypoints=traefik"
-    networks:
-      - traefik
     ports:
-      - target: 8080
-        published: 8080
-        protocol: tcp
-      - target: 8081
-        published: 8081
-        protocol: tcp
+      - "127.0.0.1:8081:8081"
     volumes:
-      # So that Traefik can listen to the Docker events
-      - /var/run/docker.sock:/var/run/docker.sock
-      # To persist ACME data (certificates, account, etc)
       - ./traefik.yml:/traefik.yml:ro
       - ./config.yml:/config/config.yml:ro
-      # mount plugin
-      - ../:/plugins-local/src/github.com/schneider-de-com/traefik-umami-plugin
+      - ../:/plugins-local/src/github.com/schneider-de-com/traefik-umami-plugin:ro
+    networks: [frontend]
 
-    restart: unless-stopped
-
-  whoami:
-    image: containous/whoami
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.services.whoami.loadbalancer.server.port=80"
-      - "traefik.http.routers.whoami.service=whoami"
-      - "traefik.http.routers.whoami.rule=Host(`localhost`)"
-      - "traefik.http.routers.whoami.entrypoints=whoami"
-      # middleware
-      - "traefik.http.routers.whoami.middlewares=umami@file,plain-to-html@file"
-
-    networks:
-      - traefik
+  example:
+    image: python:3.14.11-alpine
+    command: ["python", "-m", "http.server", "8080", "--directory", "/site"]
+    volumes:
+      - ./site:/site:ro
+    networks: [frontend]
+    read_only: true
 
   umami:
-    image: ghcr.io/umami-software/umami:postgresql-latest
+    image: ghcr.io/umami-software/umami:3.5.1
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     environment:
-      - DATABASE_URL=postgres://umami:umami@postgres:5432/umami
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD:?Generate a random hex password}@postgres:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET:?Generate a random hex secret}
+      TWO_FACTOR_ENCRYPTION_KEY: ${UMAMI_TWO_FACTOR_KEY:?Generate a random hex key}
     ports:
-      - target: 3000
-        published: 3000
-        protocol: tcp
-    networks:
-      - traefik
-      - umami_postgres
+      - "127.0.0.1:3000:3000"
+    networks: [frontend, database]
 
   postgres:
-    image: postgres:16
+    image: postgres:16.16-alpine
     environment:
-      - POSTGRES_PASSWORD=umami
-      - POSTGRES_DB=umami
-      - POSTGRES_USER=umami
-    networks:
-      - umami_postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate a random hex password}
+      UMAMI_DB_PASSWORD: ${UMAMI_DB_PASSWORD:?Generate a random hex password}
     volumes:
-      - ./postgres:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-umami.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d umami"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [database]
 
 networks:
-  traefik:
-  umami_postgres:
+  frontend:
+  database:
+    internal: true
+
+volumes:
+  postgres-data:
