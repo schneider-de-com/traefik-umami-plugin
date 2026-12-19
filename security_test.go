@@ -148,7 +148,6 @@ func FuzzHTMLInjection(f *testing.F) {
 	})
 }
 
-
 func TestCanonicalPathAndMetadata(t *testing.T) {
 	config := testConfig()
 	config.TrackViewport = true
