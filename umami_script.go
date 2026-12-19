@@ -15,10 +15,11 @@ var insertBeforeRegex = regexp.MustCompile(`(?i)</body\s*>`)
 
 // Insert without modifying the original buffer (also used to detect changes).
 func regexReplaceSingle(body []byte, match *regexp.Regexp, replace string) []byte {
-	rx := match.FindIndex(body)
-	if rx == nil || replace == "" {
+	matches := match.FindAllIndex(body, -1)
+	if len(matches) == 0 || replace == "" {
 		return body
 	}
+	rx := matches[len(matches)-1]
 	result := make([]byte, 0, len(body)+len(replace))
 	result = append(result, body[:rx[0]]...)
 	result = append(result, replace...)
@@ -74,10 +75,7 @@ func buildUmamiScriptWithEvade(config *Config, scriptJs, src string) string {
 }
 
 func buildUmamiScriptWithoutEvade(config *Config, scriptJs, src string) string {
-	tag := "<script defer"
-	if !config.TrackViewport {
-		tag += " async"
-	}
+	tag := "<script async data-traefik-umami-tracker"
 	tag += fmt.Sprintf(" data-host-url='%s'", html.EscapeString("/"+config.ForwardPath))
 	if config.ScriptInjectionMode == SIModeTag {
 		tag += fmt.Sprintf(" src='%s'", html.EscapeString(src))
@@ -97,7 +95,7 @@ func buildUmamiScriptWithoutEvade(config *Config, scriptJs, src string) string {
 	if config.TrackViewport {
 		paths, _ := json.Marshal(config.TrackPaths)
 		excluded, _ := json.Marshal(config.ExcludePaths)
-		tag += fmt.Sprintf("<script defer src='/%s/client.js' data-paths='%s' data-excluded='%s' data-event='%s' data-device='%t' data-dnt='%t'></script>",
+		tag += fmt.Sprintf("<script async src='/%s/client.js' data-paths='%s' data-excluded='%s' data-event='%s' data-device='%t' data-dnt='%t'></script>",
 			html.EscapeString(config.ForwardPath), html.EscapeString(string(paths)), html.EscapeString(string(excluded)),
 			html.EscapeString(config.TrackingEvent), config.TrackDeviceId, config.DoNotTrack)
 	}

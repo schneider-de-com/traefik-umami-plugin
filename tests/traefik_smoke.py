@@ -1,5 +1,8 @@
 """Exercise the plugin in a real Traefik (Yaegi), using small HTTP test servers."""
+import base64
+import hashlib
 import http.client
+import socket
 import json
 import pathlib
 import subprocess
@@ -10,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 calls = []
 
 class Backend(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def reply(self, body, content_type, status=200):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -21,6 +25,24 @@ class Backend(BaseHTTPRequestHandler):
         calls.append((self.path, self.headers.get("Accept-Encoding")))
         if self.path == "/script.js":
             self.reply(b"window.umami={track:function(){}};", "application/javascript")
+        elif self.path == "/ws":
+            key = self.headers["Sec-WebSocket-Key"]
+            accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.wfile.write(b"\x81\x02ok")
+            self.wfile.flush()
+            self.close_connection = True
+        elif self.path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"9\r\ndata: x\n\n\r\n0\r\n\r\n")
+            self.wfile.flush()
         elif self.path == "/api":
             self.reply(b"{}", "application/json")
         else:
@@ -76,7 +98,24 @@ try:
     event = json.dumps({"type": "event", "payload": {"website": "ci", "url": "/test", "name": "dashboard_view"}})
     assert request("POST", "/_umami/api/send", {"Authorization": "Bearer do-not-forward"}, event)[0] == 200
     assert ("/api/send", None) in calls, calls
-    print("Traefik runtime smoke test passed")
+    assert request("GET", "/stream", {"Accept": "text/event-stream"})[2] == b"data: x\n\n"
+    with socket.create_connection(("127.0.0.1", 18080), timeout=5) as ws:
+        ws.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost:18080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        data = b""
+        while b"\r\n\r\n" not in data:
+            part = ws.recv(4096)
+            if not part:
+                raise AssertionError("WebSocket connection closed before headers")
+            data += part
+        header, frame = data.split(b"\r\n\r\n", 1)
+        assert b"101 " in header, header
+        while len(frame) < 4:
+            part = ws.recv(4096)
+            if not part:
+                break
+            frame += part
+        assert frame == b"\x81\x02ok", frame
+    print("Traefik runtime smoke test passed (HTML/API/POST/analytics/SSE/WebSocket)")
 finally:
     subprocess.run(["docker", "logs", "--tail", "100", container], check=False)
     subprocess.run(["docker", "rm", "-f", container], check=False)

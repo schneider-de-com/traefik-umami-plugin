@@ -103,7 +103,7 @@ Requests with a matching URL are forwarded to the `umamiHost`. The path is prese
 
 ## Script Injection
 
-If script injection is enabled, the plugin modifies only successful, uncompressed HTML document GET responses (Accept: text/html). Streaming, upgrades, non-GET requests, attachments, range requests and responses exceeding 2 MiB pass through unchanged. Upstream is called only once.
+If script injection is enabled, the plugin modifies only successful, uncompressed HTML document GET responses (Accept: text/html). Streaming (including HTML responses flushed by the upstream proxy), upgrades, non-GET requests, attachments, range requests and responses exceeding 2 MiB pass through unchanged. No injection is attempted when the backend ignores identity encoding. Upstream is called only once.
 
 The [`data-website-id`](https://umami.is/docs/tracker-configuration#data-domains) will be set to the `websiteId`.
 
@@ -185,9 +185,9 @@ The initial app shell must receive the injection even if the user later navigate
 
 ## Security and operations
 
-- Exact forwarding paths only: GET script.js / client.js, POST api/send. The endpoint is not a generic proxy. Client payload website IDs must match the middleware configuration.
+- Exact forwarding paths only: GET script.js / client.js, POST api/send. The endpoint is not a generic proxy. Only Umami event and identify payloads are accepted; client payload website IDs must match the middleware configuration. Client-supplied IP, userAgent, browser, OS, device and timestamp overrides are removed; the request hostname replaces the payload hostname.
 - No application cookies, Authorization, custom credential headers or raw request referrers are forwarded. URL query strings and fragments are removed from analytics payload URLs and referrers. Upstream cookies and redirects are not returned.
-- Upstream HTTP(S) URL is operator-configured; credentials or query/fragment in it are rejected. Redirects are not followed. Analytics requests have a five-second timeout; request/response sizes and asynchronous server tracking are bounded. Invalid config and unavailable source-mode script fail open for normal app traffic.
+- Upstream HTTP(S) URL is operator-configured; credentials or query/fragment in it are rejected. Redirects are not followed. Analytics requests have a five-second timeout; request/response sizes, concurrent forwarding, HTML buffering, and asynchronous server tracking are bounded per middleware instance. Invalid config and unavailable source-mode script fail open for normal app traffic.
 - Do not weaken the application's CSP. Use tag mode and same-origin assets; strict CSP or unsupported clients may prevent tracking. Configure only the intended site routers and protect against excessive requests with native Traefik rate limiting. Umami ingestion is not an authentication mechanism.
 - Use maintained, patched Traefik and Umami releases; this plugin cannot patch their own vulnerabilities. Server-side tracking is optional, defaults off, and cannot measure viewport or SPA navigation.
 - For HA, preserve existing authentication and API/WebSocket/MCP/OAuth routers; avoid injecting on sensitive endpoints. Exclude synthetic clients using actual configured User-Agent or routing rules, not a guessed physical identity.

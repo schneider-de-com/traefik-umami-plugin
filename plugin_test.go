@@ -9,8 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"testing"
 	"sync/atomic"
+	"testing"
+	"time"
 )
 
 func testConfig() *Config {
@@ -116,6 +117,7 @@ func TestForwardingSecurity(t *testing.T) {
 		if r.URL.Path != "/api/send" { t.Errorf("unexpected path %s", r.URL.Path) }
 		body, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(body), "secret") { t.Error("URL query leaked") }
+		if strings.Contains(string(body), "spoofed") || strings.Contains(string(body), "203.0.113.99") { t.Error("client visitor override accepted") }
 		if r.Header.Get("Content-Type") != "application/json" { t.Error("content type") }
 		w.Header().Set("Set-Cookie", "injected=1")
 		w.Header().Set("Content-Type", "application/json")
@@ -127,7 +129,7 @@ func TestForwardingSecurity(t *testing.T) {
 	handler := makeHandler(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "application")
 	}))
-	payload := `{"type":"event","payload":{"website":"test-website","url":"/view?token=secret#secret","referrer":"https://example.test/?secret","name":"dashboard_view","data":{"viewport":"800x600"}}}`
+	payload := `{"type":"event","payload":{"website":"test-website","url":"/view?token=secret#secret","referrer":"https://example.test/?secret","name":"dashboard_view","ip":"203.0.113.99","userAgent":"spoofed","data":{"viewport":"800x600"}}}`
 	for _, tc := range []struct{method,path,body,origin string; status int}{
 		{"POST","/_umami/api/send",payload,"http://example.test",200},
 		{"GET","/_umami/api/send","","",405},
@@ -165,7 +167,7 @@ func TestScriptAndPrivacy(t *testing.T) {
 		!strings.Contains(s, "client.js") || !strings.Contains(s, "data-auto-track='false'") {
 		t.Fatal("unsafe or incomplete script tag",err)
 	}
-	data, err := cleanTrackingBody([]byte(`{"type":"event","payload":{"website":"test-website","url":"/a?secret=x","name":"page_view","data":{"a":1}}}`),testConfig())
+	data, err := cleanTrackingBody([]byte(`{"type":"event","payload":{"website":"test-website","url":"/a?secret=x","name":"page_view","data":{"a":1}}}`),testConfig(), "example.test")
 	if err != nil || bytes.Contains(data, []byte("secret")) || !json.Valid(data) {
 		t.Fatal("invalid sanitized body",err)
 	}
@@ -185,4 +187,166 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr,httptest.NewRequest("GET","http://example.test/_umami/script.js",nil))
 	if atomic.LoadInt32(&called) != 0 || rr.Code != 502 { t.Fatal("redirect escaped configured upstream") }
+}
+
+func TestDocumentAndPrivacy(t *testing.T) {
+	config := testConfig()
+	config.DoNotTrack = true
+	config.TrackViewport = true
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body><script>var x='</body>';</script></body></html>")
+	})
+	handler := makeHandler(t, config, next)
+	req := httptest.NewRequest("GET", "http://example.test/", nil)
+	req.Header.Set("Accept", "text/html")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if !strings.Contains(rr.Body.String(), "var x='</body>';</script>") ||
+		!strings.Contains(rr.Body.String(), "client.js") {
+		t.Fatal("injection damaged original script")
+	}
+	req.Header.Set("DNT", "1")
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if strings.Contains(rr.Body.String(), "client.js") {
+		t.Fatal("DNT ignored")
+	}
+}
+
+func TestServerSideTracking(t *testing.T) {
+	received := make(chan map[string]interface{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("server tracking forwarded credentials")
+		}
+		var payload SendBody
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.Payload.Url != "/page" || payload.Payload.Referer != "https://ref.test/" {
+			t.Errorf("unexpected payload: %+v", payload)
+		}
+		raw, _ := json.Marshal(payload)
+		var data map[string]interface{}
+		_ = json.Unmarshal(raw, &data)
+		received <- data
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	config := testConfig()
+	config.UmamiHost = server.URL
+	config.ScriptInjection = false
+	config.ServerSideTracking = true
+	config.DoNotTrack = true
+	handler := makeHandler(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	req := httptest.NewRequest("GET", "http://example.test/page?token=secret", nil)
+	req.Header.Set("Referer", "https://ref.test/?secret=1")
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=secret")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	select {
+	case data := <-received:
+		payload := data["payload"].(map[string]interface{})
+		if _, ok := payload["referrer"]; !ok {
+			t.Error("wrong referrer JSON field")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("event was not sent")
+	}
+	req.Header.Set("DNT", "1")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	select {
+	case <-received:
+		t.Fatal("DNT ignored by server tracking")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestSourceModeAndFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type","application/javascript")
+		_, _ = io.WriteString(w,"window.umami={};")
+	}))
+	defer server.Close()
+	config := testConfig()
+	config.ScriptInjectionMode = SIModeSource
+	config.UmamiHost = server.URL
+	script, err := buildUmamiScript(config)
+	if err != nil || !strings.Contains(script, "window.umami={};") {
+		t.Fatal("source mode not working",err)
+	}
+	config.EvadeGoogleTagManager = true
+	script, err = buildUmamiScript(config)
+	if err != nil || !strings.Contains(script, "el.textContent") {
+		t.Fatal("source mode compatibility",err)
+	}
+	config.UmamiHost = "http://127.0.0.1:1"
+	handler := makeHandler(t,config,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		_, _ = io.WriteString(w,"application")
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr,httptest.NewRequest("GET","http://example.test/",nil))
+	if rr.Body.String() != "application" {
+		t.Fatal("source failure broke application")
+	}
+}
+
+func TestForwardIPAndCapacity(t *testing.T) {
+	config := testConfig()
+	req := httptest.NewRequest("GET","http://example.test/",nil)
+	req.RemoteAddr = "192.0.2.1:1234"
+	req.Header.Set("X-Forwarded-For","203.0.113.1, 192.0.2.1")
+	headers := make(http.Header)
+	writeClientIP(headers,req,config)
+	if headers.Get("X-Umami-Client-IP") != "192.0.2.1" {
+		t.Fatal("untrusted address accepted")
+	}
+	config.TrustForwardedFor = true
+	writeClientIP(headers,req,config)
+	if headers.Get("X-Umami-Client-IP") != "203.0.113.1" {
+		t.Fatal("trusted address not used")
+	}
+	handler := makeHandler(t,config,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		w.Header().Set("Content-Type","text/html")
+		_, _ = io.WriteString(w,"<body>app</body>")
+	})).(*PluginHandler)
+	for i:=0; i<cap(handler.forwardSlots); i++ { handler.forwardSlots <- struct{}{} }
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr,httptest.NewRequest("GET","http://example.test/_umami/script.js",nil))
+	if rr.Code != 503 {
+		t.Fatal("unbounded forwarding")
+	}
+	for i:=0; i<cap(handler.injectionSlots); i++ { handler.injectionSlots <- struct{}{} }
+	rr = httptest.NewRecorder()
+	req.Header.Set("Accept","text/html")
+	handler.ServeHTTP(rr, req)
+	if rr.Body.String() != "<body>app</body>" {
+		t.Fatal("application unavailable at injection capacity")
+	}
+}
+
+func TestForwardResponseLimits(t *testing.T) {
+	for _, tc := range []struct{status int; contentType,body string; expected int}{
+		{200,"text/html","<body>not JS</body>",502},
+		{200,"application/javascript",strings.Repeat("x",maxForwardResponse+1),502},
+		{500,"application/javascript","bad",502},
+		{200,"text/javascript","window.umami={};",200},
+	} {
+		server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+			w.Header().Set("Content-Type",tc.contentType)
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w,tc.body)
+		}))
+		config := testConfig()
+		config.UmamiHost = server.URL
+		rr:=httptest.NewRecorder()
+		makeHandler(t,config,http.NotFoundHandler()).ServeHTTP(rr,httptest.NewRequest("GET","http://example.test/_umami/script.js",nil))
+		server.Close()
+		if rr.Code != tc.expected {
+			t.Errorf("status: %d != %d",rr.Code,tc.expected)
+		}
+	}
 }

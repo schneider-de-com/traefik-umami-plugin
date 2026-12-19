@@ -60,7 +60,7 @@ func cleanURL(value string) string {
 
 // Validate the payload against this middleware's website and drop URL secrets.
 // Preserve Umami's other documented payload fields, including custom event data.
-func cleanTrackingBody(body []byte, config *Config) ([]byte, error) {
+func cleanTrackingBody(body []byte, config *Config, hostname string) ([]byte, error) {
 	var envelope struct {
 		Type    string                     `json:"type"`
 		Payload map[string]json.RawMessage `json:"payload"`
@@ -74,6 +74,13 @@ func cleanTrackingBody(body []byte, config *Config) ([]byte, error) {
 	var website string
 	if err := json.Unmarshal(envelope.Payload["website"], &website); err != nil || website != config.WebsiteId {
 		return nil, fmt.Errorf("invalid website")
+	}
+	// Do not accept client-supplied overrides of server-derived visitor information.
+	for _, name := range []string{"ip", "userAgent", "browser", "os", "device", "timestamp"} {
+		delete(envelope.Payload, name)
+	}
+	if hostname != "" {
+		envelope.Payload["hostname"], _ = json.Marshal(parseDomainFromHost(hostname))
 	}
 	for _, name := range []string{"url", "referrer", "referer"} {
 		if raw, ok := envelope.Payload[name]; ok {
@@ -106,6 +113,14 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 		rw.Header().Set("X-Content-Type-Options", "nosniff")
 		rw.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(rw, viewportScript)
+		return
+	}
+	// Bound simultaneous analytics requests independently of application traffic.
+	select {
+	case h.forwardSlots <- struct{}{}:
+		defer func() { <-h.forwardSlots }()
+	default:
+		rw.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 
@@ -142,7 +157,7 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 			rw.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		data, err = cleanTrackingBody(data, &h.config)
+		data, err = cleanTrackingBody(data, &h.config, req.Host)
 		if err != nil {
 			rw.WriteHeader(http.StatusBadRequest)
 			return
@@ -167,7 +182,7 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 		return
 	}
 	defer proxyRes.Body.Close()
-	if proxyRes.StatusCode >= 300 && proxyRes.StatusCode < 400 {
+	if proxyRes.StatusCode < 200 || (proxyRes.StatusCode >= 300 && proxyRes.StatusCode < 400) {
 		rw.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -195,6 +210,10 @@ func (h *PluginHandler) forwardToUmami(rw http.ResponseWriter, req *http.Request
 	}
 	rw.Header().Set("X-Content-Type-Options", "nosniff")
 	rw.Header().Set("Cache-Control", "no-store")
+	if proxyRes.StatusCode == http.StatusNoContent || proxyRes.StatusCode == http.StatusResetContent {
+		rw.WriteHeader(proxyRes.StatusCode)
+		return
+	}
 	rw.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	rw.WriteHeader(proxyRes.StatusCode)
 	_, _ = rw.Write(data)

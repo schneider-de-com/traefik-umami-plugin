@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net"
 	"io"
+	"net"
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -17,7 +17,7 @@ type SendPayload struct {
 	Hostname string                 `json:"hostname"`
 	Language string                 `json:"language"`
 	Url      string                 `json:"url"`
-	Referer  string                 `json:"referer"`
+	Referer  string                 `json:"referrer"`
 	Name     string                 `json:"name"`
 	Data     map[string]interface{} `json:"data"`
 }

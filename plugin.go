@@ -4,14 +4,14 @@ package traefik_umami_plugin
 import (
 	"bytes"
 	"context"
-	"mime"
-	"net/url"
-	"regexp"
-	"strconv"
 	"fmt"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -74,6 +74,8 @@ type PluginHandler struct {
 	scriptHtml    string
 	LogHandler    *log.Logger
 	trackingSlots chan struct{}
+	forwardSlots  chan struct{}
+	injectionSlots chan struct{}
 }
 
 // New created a new Demo plugin.
@@ -89,7 +91,10 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	}
 
 	// Invalid configuration disables tracking without taking the service offline.
+	// Bound concurrent analytics requests and buffered HTML per middleware instance.
 	h.trackingSlots = make(chan struct{}, 16)
+	h.forwardSlots = make(chan struct{}, 32)
+	h.injectionSlots = make(chan struct{}, 32)
 	if err := validateConfig(&h.config); err != nil {
 		h.log(err.Error())
 		h.configIsValid = false
@@ -162,7 +167,8 @@ func pathMatches(path string, prefixes []string) bool {
 }
 
 func (h *PluginHandler) excluded(req *http.Request) bool {
-	if !hostnameInDomains(req, h.config.Domains) || pathMatches(req.URL.Path, h.config.ExcludePaths) {
+	if !hostnameInDomains(req, h.config.Domains) || pathMatches(req.URL.Path, h.config.ExcludePaths) ||
+		(h.config.DoNotTrack && (req.Header.Get("DNT") == "1" || req.Header.Get("Sec-GPC") == "1")) {
 		return true
 	}
 	for _, agent := range h.config.ExcludeUserAgents {
@@ -201,7 +207,8 @@ func (h *PluginHandler) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 
 	injected := false
-	if h.config.ScriptInjection && canInject(req) {
+	if h.config.ScriptInjection && canInject(req) && h.acquireInjectionSlot() {
+		defer func() { <-h.injectionSlots }()
 		// Clone so that other middleware cannot see our upstream encoding change.
 		upstream := req.Clone(req.Context())
 		upstream.Header.Set("Accept-Encoding", "identity")
@@ -237,6 +244,16 @@ func (h *PluginHandler) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 }
 
+func (h *PluginHandler) acquireInjectionSlot() bool {
+	select {
+	case h.injectionSlots <- struct{}{}:
+		return true
+	default:
+		// Serve the application unchanged rather than queue or allocate more buffers.
+		return false
+	}
+}
+
 // A response is buffered only while it is a small, uncompressed HTML document.
 // Everything else, including Flush and oversized responses, is passed through once.
 const maxHTMLSize = 2 * 1024 * 1024
@@ -264,7 +281,8 @@ func (w *responseWriter) WriteHeader(statusCode int) {
 	// Attachments, partial responses, streams and already compressed data are untouched.
 	if statusCode != http.StatusOK || contentType != "text/html" ||
 		(encoding != "" && !strings.EqualFold(encoding, "identity")) ||
-		w.Header().Get("Content-Disposition") != "" || w.Header().Get("Content-Range") != "" {
+		w.Header().Get("Content-Disposition") != "" || w.Header().Get("Content-Range") != "" ||
+		w.Header().Get("Trailer") != "" {
 		w.passthrough = true
 		w.ResponseWriter.WriteHeader(statusCode)
 	}
@@ -320,7 +338,10 @@ func (w *responseWriter) finish(script string) bool {
 		}
 	}
 	original := w.buffer.Bytes()
-	modified := regexReplaceSingle(original, insertBeforeRegex, script)
+	modified := original
+	if !bytes.Contains(original, []byte("data-traefik-umami-tracker")) {
+		modified = regexReplaceSingle(original, insertBeforeRegex, script)
+	}
 	injected := !bytes.Equal(original, modified)
 	if injected {
 		w.Header().Set("Content-Length", strconv.Itoa(len(modified)))

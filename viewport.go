@@ -10,6 +10,7 @@ const viewportScript = `
   if (script.dataset.dnt === 'true' &&
       (navigator.doNotTrack === '1' || navigator.globalPrivacyControl === true)) return;
   window.__traefikUmamiViewport = true;
+  function start() {
   if (!window.umami || typeof window.umami.track !== 'function') return;
 
   var paths = JSON.parse(script.dataset.paths || '[]') || [];
@@ -59,7 +60,7 @@ const viewportScript = `
     try {
       var result = window.umami.track(function (props) {
         var payload = Object.assign({}, props, {
-          name: script.dataset.event || 'page_view', url: path, referrer: '', data: data
+          name: script.dataset.event || 'page_view', url: path, referrer: '', title: '', data: data
         });
         if (id) payload.id = id;
         return payload;
@@ -93,5 +94,15 @@ const viewportScript = `
     }
   });
   schedule();
+  }
+
+  // Both external scripts are async: an unavailable Umami must not delay
+  // DOMContentLoaded or the application's initialization.
+  if (window.umami && typeof window.umami.track === 'function') {
+    start();
+  } else {
+    var tracker = document.querySelector('script[data-traefik-umami-tracker]');
+    if (tracker) tracker.addEventListener('load', start, {once: true});
+  }
 })();
 `
